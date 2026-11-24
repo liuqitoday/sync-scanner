@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sync-scanner"
+version = "0.4.3"
+description = "Manifest-driven incremental WebDAV uploads with rclone"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "liuqitoday" }]
+keywords = ["backup", "webdav", "rclone", "synology", "nas", "incremental"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Topic :: System :: Archiving :: Backup",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/liuqitoday/sync-scanner"
+Issues = "https://github.com/liuqitoday/sync-scanner/issues"
+Changelog = "https://github.com/liuqitoday/sync-scanner/blob/main/CHANGELOG.md"
+
+[project.scripts]
+sync-scanner = "sync_scanner.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sync_scanner = ["web_static/*.html", "web_static/*.css", "web_static/*.js"]

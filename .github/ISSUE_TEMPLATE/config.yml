@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 部署与用法问题
+    url: https://github.com/liuqitoday/sync-scanner/blob/main/docs/DEPLOYMENT.md
+    about: 安装、配置、首次接管和退出码的解释都在部署文档里
+  - name: 安全漏洞
+    url: https://github.com/liuqitoday/sync-scanner/security/advisories/new
+    about: 请通过私有渠道报告，不要开公开 issue

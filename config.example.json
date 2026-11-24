@@ -1,0 +1,73 @@
+{
+  "general": {
+    "db": "/volume1/backup/sync-scanner/state.db",
+    "log_dir": "/volume1/backup/sync-scanner/logs",
+    "lock": "/volume1/backup/sync-scanner/lock",
+    "rclone": "/volume1/backup/sync-scanner/bin/rclone",
+    "rclone_config": "/volume1/backup/sync-scanner/rclone.conf",
+    "bwlimit": "2M",
+    "transfers": 1,
+    "checkers": 2,
+    "tpslimit": 0.5,
+    "retries": 1,
+    "low_level_retries": 1,
+    "batch_size": 100,
+    "max_file_size": null,
+    "max_transfer": "20G",
+    "max_duration": "4h",
+    "stale_lock_seconds": 21600,
+    "log_keep": 30
+  },
+  "rotation": {
+    "enabled": true,
+    "start_date": "2026-11-23",
+    "utc_offset": "+08:00"
+  },
+  "change_guard": {
+    "enabled": true,
+    "max_affected_files": 1000,
+    "max_affected_ratio": 0.10,
+    "min_affected_files": 20
+  },
+  "retry": {
+    "enabled": true,
+    "max_attempts": 6,
+    "initial_delay": "1m",
+    "max_delay": "1h",
+    "multiplier": 2,
+    "jitter": 0.2,
+    "wait_in_run": true
+  },
+  "sources": [
+    {
+      "name": "homes",
+      "root": "/volume1/homes",
+      "exclude": ["@eaDir", "#recycle", "@tmp", "@synoconfd", ".stfolder"]
+    },
+    {
+      "name": "sharephoto",
+      "root": "/volume1/sharephoto",
+      "exclude": ["@eaDir", "#recycle", "@tmp", "@synoconfd", ".stfolder"]
+    }
+  ],
+  "destinations": [
+    {
+      "name": "115",
+      "remote": "openlist",
+      "bwlimit": "2M",
+      "maps": [
+        { "source": "homes", "remote_base": "/115_open/disk/Synology/DSM" },
+        { "source": "sharephoto", "remote_base": "/115_open/disk/Synology/DSM_SharePhoto" }
+      ]
+    },
+    {
+      "name": "aliyun",
+      "remote": "aliyun",
+      "bwlimit": "2M",
+      "maps": [
+        { "source": "homes", "remote_base": "/Backup/DSM" },
+        { "source": "sharephoto", "remote_base": "/Backup/DSM_SharePhoto" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,520 @@
+"""Dashboard reads stay bounded and independent of backup and provider writes."""
+
+import copy
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from sync_scanner.config import load_config
+from sync_scanner.db import Manifest, fingerprint
+from sync_scanner.errors import LockBusy, ScannerError
+from sync_scanner.retry import RetryState
+from sync_scanner.runtime import RunArtifacts, RunLock
+from sync_scanner.service import Service
+from sync_scanner.web import DashboardServer, access_token
+from sync_scanner.web_data import Dashboard, WebError, read_file
+
+
+class WebFixture:
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        (self.base / "source").mkdir()
+        (self.base / "source/photo.jpg").write_bytes(b"test photo")
+        (self.base / "rclone.conf").write_text("[openlist]\ntype=webdav\nurl=http://127.0.0.1:1/dav\npass=private-marker\n")
+        (self.base / "rclone.conf").chmod(0o600)
+        self.raw = {"general": {"db": "state.db", "log_dir": "logs", "lock": "run.lock", "rclone_config": "rclone.conf"},
+                    "sources": [{"name": "photos", "root": "source"}],
+                    "destinations": [{"name": n, "remote": "openlist", "maps": [{"source": "photos", "remote_base": "/" + n}]} for n in ("A", "B", "C")],
+                    "rotation": {"enabled": True, "start_date": "2026-11-23"}, "retry": {"enabled": True}}
+        self.path = self.base / "config.json"
+        self.path.write_text(json.dumps(self.raw))
+        self.config = load_config(self.path)
+        db = Manifest(self.base / "state.db", create=True)
+        try:
+            db.sync_config(self.config)
+            with db.conn:
+                info = (self.base / "source/photo.jpg").stat()
+                db.conn.execute("""INSERT INTO file(source_id,rel_path,size,mtime_ns,inode,first_seen,last_seen,present)
+                                   VALUES(1,'photo.jpg',?,?,?,1,1,1)""", (info.st_size, info.st_mtime_ns, info.st_ino))
+                db.conn.execute("UPDATE source_dest SET parity_at=1, adopted_at=1")
+                row = db.conn.execute("SELECT * FROM file").fetchone()
+                dest = self.config["destinations"][0]
+                sig = fingerprint(self.config, self.config["sources"][0], dest, dest["maps"][0])
+                db.mark_ok(row["id"], 1, sig, row["size"], row["mtime_ns"])
+        finally:
+            db.close()
+        self.dashboard = Dashboard(self.path)
+
+    def files(self):
+        return {str(p): (p.stat().st_mtime_ns, p.read_bytes()) for p in self.base.rglob("*") if p.is_file()}
+
+    def payload(self):
+        value = self.dashboard.config_view()
+        return {"version": value["version"], "settings": copy.deepcopy(value["settings"])}
+
+    def artifact(self, status=None):
+        artifact = RunArtifacts(self.base / "logs", 100)
+        artifact.progress("starting", command="run", destinations=["A"])
+        if status:
+            artifact.write_summary({"command": "run", "status": status, "exit_code": 0 if status == "ok" else 1,
+                                    "started_at": time.time(), "finished_at": time.time(),
+                                    "destinations": {"A": {"uploaded": 1, "bytes": 10}}})
+        return artifact
+
+
+class DashboardTests(WebFixture, unittest.TestCase):
+    def test_snapshot_is_readonly_cached_and_keeps_destinations_independent(self):
+        before = self.files()
+        with mock.patch.object(Manifest, "observe", side_effect=AssertionError("source scan")), \
+                mock.patch.object(Service, "status", autospec=True, side_effect=Service.status) as status:
+            first = self.dashboard.snapshot()
+            self.dashboard.stats_checked -= 100
+            for _ in range(3):
+                self.assertFalse(self.dashboard.snapshot()["stale"])
+            self.assertEqual(status.call_count, 1)
+        self.assertEqual(before, self.files())
+        self.assertEqual([first["ledger"]["destinations"][n]["ok"] for n in ("A", "B", "C")], [1, 0, 0])
+        self.assertEqual([first["ledger"]["destinations"][n]["pending"] for n in ("A", "B", "C")], [0, 1, 1])
+        self.assertNotIn("private-marker", json.dumps(first))
+
+    def test_active_writer_preserves_cached_counts_and_reads_live_progress(self):
+        self.dashboard.snapshot()
+        artifact = self.artifact()
+        artifact.progress("uploading", destination="B", source="photos", batch=1, log_file="000001.rclone.jsonl")
+        Path(artifact.path("000001.rclone.jsonl")).write_text(json.dumps({"stats": {"bytes": 123, "speed": 456, "transfers": 2}}) + "\n")
+        db = Manifest(self.base / "state.db")
+        try:
+            with mock.patch("sync_scanner.web_data.Manifest", side_effect=AssertionError("must not open writer's ledger")):
+                snapshot = self.dashboard.snapshot()
+                fresh = Dashboard(self.path).snapshot()
+            self.assertTrue(snapshot["busy"])
+            self.assertTrue(snapshot["stale"])
+            self.assertEqual(snapshot["current"]["stats"]["bytes"], 123)
+            self.assertEqual(snapshot["current"]["activity"]["phase"], "uploading")
+            self.assertIsNone(fresh["ledger"])
+            self.assertTrue(fresh["current"]["running"])
+        finally:
+            db.close()
+
+    def test_changed_ledger_refreshes_at_most_once_per_minute(self):
+        self.dashboard.snapshot()
+        db = Manifest(self.base / "state.db")
+        with db.conn:
+            db.conn.execute("UPDATE upload SET status='error'")
+        db.close()
+        self.assertEqual(self.dashboard.snapshot()["ledger"]["destinations"]["A"]["ok"], 1)
+        self.dashboard.stats_checked -= 61
+        self.assertEqual(self.dashboard.snapshot()["ledger"]["destinations"]["A"]["ok"], 0)
+        self.assertFalse(self.dashboard.snapshot()["stale"])
+
+    def test_crashed_wal_writer_invalidates_cached_counts_including_database_alias(self):
+        database = self.base / "state.db"
+        writer = """
+import os
+import sys
+from sync_scanner.db import Manifest
+db = Manifest(sys.argv[1])
+with db.conn:
+    db.conn.execute("UPDATE upload SET status='error'")
+os._exit(0)
+"""
+        for alias in (False, True):
+            with self.subTest(database_alias=alias):
+                if alias:
+                    (self.base / "alias.db").symlink_to(database)
+                    self.raw["general"]["db"] = "alias.db"
+                    self.path.write_text(json.dumps(self.raw))
+                    self.dashboard = Dashboard(self.path)
+                first = self.dashboard.snapshot()
+                self.assertEqual(first["ledger"]["destinations"]["A"]["ok"], 1)
+                metadata = database.stat()
+                before = (metadata.st_ino, metadata.st_size, metadata.st_mtime_ns)
+                subprocess.run([sys.executable, "-c", writer, self.dashboard.config["general"]["db"]],
+                               check=True, timeout=10)
+                metadata = database.stat()
+                self.assertEqual(before, (metadata.st_ino, metadata.st_size, metadata.st_mtime_ns))
+                self.assertGreater(Path(str(database) + "-wal").stat().st_size, 0)
+                if alias:
+                    self.assertFalse((self.base / "alias.db-wal").exists())
+                files = self.files()
+                with mock.patch("sync_scanner.web_data.Manifest", side_effect=AssertionError("refresh too soon")):
+                    immediate = self.dashboard.snapshot()
+                self.assertFalse(immediate["busy"])
+                self.assertTrue(immediate["stale"])
+                self.assertEqual(immediate["ledger"]["destinations"]["A"]["ok"], 1)
+                self.assertEqual(files, self.files())
+                self.dashboard.stats_checked -= 61
+                recovery = self.dashboard.snapshot()
+                self.assertTrue(recovery["stale"])
+                self.assertIn("WAL", recovery["note"])
+                self.assertEqual(recovery["ledger"]["destinations"]["A"]["ok"], 1)
+                self.assertEqual(files, self.files())
+                # Recovery belongs to a writer, never a page refresh.
+                Manifest(database).close()
+                self.dashboard.stats_checked -= 61
+                recovered = self.dashboard.snapshot()
+                self.assertFalse(recovered["stale"])
+                self.assertEqual(recovered["ledger"]["destinations"]["A"]["ok"], 0)
+                self.assertEqual(recovered["note"], "")
+                db = Manifest(database)
+                try:
+                    with db.conn:
+                        db.conn.execute("UPDATE upload SET status='ok'")
+                finally:
+                    db.close()
+
+    def test_expired_retry_updates_even_when_ledger_unchanged(self):
+        db = Manifest(self.base / "state.db")
+        with db.conn:
+            RetryState(self.config, db).destination_failed(self.config["destinations"][1], {"kind": "transient", "reason": "HTTP 429"})
+            db.conn.execute("UPDATE retry_destination SET next_retry_at=?", (time.time() + 10,))
+        db.close()
+        self.assertEqual(self.dashboard.snapshot()["ledger"]["destinations"]["B"]["retry_waiting"], 1)
+        self.dashboard.stats_checked -= 61
+        with mock.patch.object(Service, "status", side_effect=AssertionError("future retry must use cache")):
+            self.dashboard.snapshot()
+        with mock.patch("sync_scanner.retry.time.time", return_value=time.time() + 30):
+            snapshot = self.dashboard.snapshot()
+        self.assertEqual(snapshot["ledger"]["destinations"]["B"]["retry_waiting"], 0)
+
+    def test_missing_ledger_does_not_create_one_or_hide_progress(self):
+        (self.base / "state.db").unlink()
+        before = self.files()
+        result = self.dashboard.snapshot()
+        self.assertIsNone(result["ledger"])
+        self.assertIn("init", result["note"])
+        self.assertEqual(before, self.files())
+
+    def test_failed_statistics_keep_old_snapshot_and_release_reader(self):
+        self.dashboard.snapshot()
+        self.dashboard.stats_key = None
+        self.dashboard.stats_checked -= 61
+        with mock.patch.object(Service, "status", side_effect=sqlite3.OperationalError("interrupted")):
+            result = self.dashboard.snapshot()
+        self.assertIsNotNone(result["ledger"])
+        self.assertTrue(result["stale"])
+        self.assertIn("interrupted", self.dashboard.snapshot()["note"])
+        Manifest(self.base / "state.db").close()
+
+    def test_log_tail_is_bounded_and_provider_body_is_not_exposed(self):
+        artifact = self.artifact("failed")
+        lines = [json.dumps({"msg": "Copied", "object": "old-secret-event"})] * 4000
+        lines += [json.dumps({"msg": "Copied (new)", "object": "照片%d.jpg" % i}) for i in range(45)]
+        lines += [json.dumps({"level": "error", "msg": "HTTP 429 https://provider.invalid/?token=secret-body", "object": "retry.jpg"}),
+                  '{"stats":{"speed":NaN}}', '{"stats":' + '[' * 2000 + '0' + ']' * 2000 + '}', '{"partial":']
+        Path(artifact.path("000001.rclone.jsonl")).write_text("\n".join(lines))
+        detail = self.dashboard.run_detail(artifact.run_dir.name)
+        self.assertEqual(len(detail["events"]), 40)
+        self.assertEqual(detail["events"][-1]["message"], "HTTP 429")
+        self.assertNotIn("secret", json.dumps(detail))
+        self.assertLessEqual(len(read_file(artifact.path("000001.rclone.jsonl"), 64 * 1024, tail=True)), 64 * 1024)
+
+    def test_history_is_limited_and_corrupt_summaries_do_not_break_page(self):
+        for _ in range(52):
+            self.artifact("ok")
+        artifact = self.artifact()
+        Path(artifact.path("summary.json")).write_text('{"destinations":null,"warnings":1,"change_guard":null}')
+        history = self.dashboard.history()
+        self.assertEqual(len(history), 50)
+        self.assertEqual(history[0]["id"], artifact.run_dir.name)
+        self.assertEqual(history[0]["destinations"], {})
+        Path(artifact.path("summary.json")).write_text('{"truncated":')
+        self.assertEqual(self.dashboard.run_detail(artifact.run_dir.name)["summary"]["destinations"], {})
+        # Python 3.8 raises RecursionError for this nesting; newer decoders
+        # accept it. Neither case may stop history or detail rendering.
+        Path(artifact.path("summary.json")).write_text('{"warnings":' + '[' * 2000 + '0' + ']' * 2000 + '}')
+        self.assertEqual(self.dashboard.run_detail(artifact.run_dir.name)["summary"]["warnings"], [])
+        self.dashboard.history_at -= 6
+        self.assertEqual(len(self.dashboard.history()), 50)
+
+    def test_path_traversal_and_symlinks_are_rejected(self):
+        artifact = self.artifact()
+        for name in ("../config.json", "%2e%2e", artifact.run_dir.name + "/../"):
+            with self.subTest(name=name), self.assertRaises(WebError):
+                self.dashboard.run_detail(name)
+        log = Path(artifact.path("000001.rclone.jsonl"))
+        log.symlink_to(self.base / "rclone.conf")
+        self.assertEqual(self.dashboard.run_detail(artifact.run_dir.name)["events"], [])
+        link = self.base / "logs/20261123-020000-1-symlink"
+        link.symlink_to(artifact.run_dir, target_is_directory=True)
+        with self.assertRaises(WebError):
+            self.dashboard.run_detail(link.name)
+        self.assertEqual(len(self.dashboard.history()), 1)
+
+    def test_config_save_validates_and_backs_up_without_changing_mapping(self):
+        before = self.path.read_bytes()
+        payload = self.payload()
+        payload["settings"]["general"]["bwlimit"] = "500K"
+        payload["settings"]["rotation"]["destinations"] = ["C", "A", "B"]
+        value = self.dashboard.save_config(payload)
+        self.assertEqual(Path(str(self.path) + ".web-backup").read_bytes(), before)
+        raw = json.loads(self.path.read_text())
+        self.assertEqual(raw["destinations"], self.raw["destinations"])
+        self.assertEqual(raw["general"]["db"], "state.db")
+        self.assertEqual(value["settings"]["general"]["bwlimit"], "500K")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertNotEqual(value["version"], payload["version"])
+        with self.assertRaises(WebError) as error:
+            self.dashboard.save_config(payload)
+        self.assertEqual(error.exception.status, 409)
+
+    def test_invalid_or_unknown_settings_leave_original_and_backup_untouched(self):
+        before = self.path.read_bytes()
+        for section, key, value in (("general", "rclone", "/evil"), ("retry", "max_attempts", 0),
+                                    ("change_guard", "max_affected_ratio", 2), ("rotation", "destinations", ["A"])):
+            payload = self.payload()
+            payload["settings"][section][key] = value
+            with self.subTest(key=key), self.assertRaises(WebError):
+                self.dashboard.save_config(payload)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertFalse(Path(str(self.path) + ".web-backup").exists())
+
+    def test_running_task_or_readonly_blocks_configuration_save(self):
+        payload = self.payload()
+        with RunLock(self.base / "run.lock"), self.assertRaises(LockBusy):
+            self.dashboard.save_config(payload)
+        # Manifest guards use the canonical database path, even if another
+        # caller uses an alias and an unrelated run lock.
+        (self.base / "alias.db").symlink_to(self.base / "state.db")
+        self.raw["general"]["db"] = "alias.db"
+        self.path.write_text(json.dumps(self.raw))
+        payload = self.payload()
+        db = Manifest(self.base / "state.db")
+        try:
+            self.assertTrue(self.dashboard.busy())
+            with self.assertRaises(LockBusy):
+                self.dashboard.save_config(payload)
+        finally:
+            db.close()
+        with self.assertRaises(WebError) as error:
+            Dashboard(self.path, readonly=True).save_config(payload)
+        self.assertEqual(error.exception.status, 403)
+        self.assertFalse(Path(str(self.path) + ".web-backup").exists())
+
+    def test_token_is_private_persistent_and_cannot_collide_with_state(self):
+        token_path = self.base / "token"
+        token = access_token(token_path, self.config, self.path)
+        self.assertGreaterEqual(len(token), 32)
+        self.assertEqual(access_token(token_path, self.config, self.path), token)
+        self.assertEqual(token_path.stat().st_mode & 0o777, 0o600)
+        for path in (self.path, Path(str(self.path) + ".web-backup"), self.base / "state.db.guard", self.base / "source/new-token", self.base / "logs/token"):
+            with self.subTest(path=path), self.assertRaises(ScannerError):
+                access_token(path, self.config, self.path)
+        token_path.chmod(0o644)
+        with self.assertRaises(ScannerError):
+            access_token(token_path, self.config, self.path)
+
+    def test_new_config_files_cannot_be_written_into_backup_source(self):
+        path = self.base / "source/settings.json"
+        raw = copy.deepcopy(self.raw)
+        raw["general"] = self.config["general"]
+        raw["sources"] = self.config["sources"]
+        path.write_text(json.dumps(raw))
+        dashboard = Dashboard(path)
+        view = dashboard.config_view()
+        with self.assertRaises(WebError):
+            dashboard.save_config({"version": view["version"], "settings": view["settings"]})
+        self.assertFalse(Path(str(path) + ".web-backup").exists())
+
+    def test_writer_waits_for_short_reader_but_not_another_writer(self):
+        guard = open(str(self.base / "state.db.guard"), "rb")
+        fcntl.flock(guard, fcntl.LOCK_SH)
+        timer = threading.Timer(0.15, guard.close)
+        timer.start()
+        try:
+            Manifest(self.base / "state.db", wait_for_readers=2).close()
+        finally:
+            timer.join()
+        writer = Manifest(self.base / "state.db")
+        try:
+            start = time.monotonic()
+            with self.assertRaises(LockBusy):
+                Manifest(self.base / "state.db", wait_for_readers=2)
+            self.assertLess(time.monotonic() - start, 0.5)
+        finally:
+            writer.close()
+
+    def test_progress_survives_partial_log_and_finishes_with_summary(self):
+        artifact = self.artifact()
+        artifact.progress("waiting", destination="A", next_retry_at=1234)
+        current = self.dashboard.snapshot()["current"]
+        self.assertEqual(current["activity"]["next_retry_at"], 1234)
+        self.assertFalse(current["running"])
+        artifact.write_summary({"command": "run", "status": "ok", "exit_code": 0})
+        self.dashboard.history_at -= 6
+        self.assertIsNone(self.dashboard.snapshot()["current"])
+        self.assertEqual(json.loads(Path(artifact.path("activity.json")).read_text())["phase"], "finished")
+
+
+class HTTPTests(WebFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.token = "isolated-test-token-that-is-at-least-32-characters"
+        self.server = DashboardServer(("127.0.0.1", 0), self.dashboard, self.token)
+        thread = threading.Thread(target=lambda: self.server.serve_forever(poll_interval=0.05), daemon=True)
+        thread.start()
+        def close():
+            self.server.shutdown()
+            self.server.server_close()
+            thread.join(2)
+        self.addCleanup(close)
+        self.origin = "http://127.0.0.1:%s" % self.server.server_port
+        self.cookie = ""
+
+    def request(self, path, payload=None, headers=None, raw=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        default = {"Cookie": self.cookie}
+        post = payload is not None or raw is not None
+        if post:
+            default.update({"Origin": self.origin, "X-Scanner-Request": "1", "Content-Type": "application/json"})
+        default.update(headers or {})
+        body = raw if raw is not None else json.dumps(payload) if post else None
+        try:
+            connection.request("POST" if post else "GET", path, body=body, headers=default)
+            response = connection.getresponse()
+            data = response.read()
+            return response.status, dict(response.getheaders()), data
+        finally:
+            connection.close()
+
+    def login(self):
+        status, headers, _ = self.request("/api/login", {"token": self.token})
+        self.assertEqual(status, 200)
+        self.cookie = headers["Set-Cookie"].split(";", 1)[0]
+        self.assertIn("HttpOnly; SameSite=Strict", headers["Set-Cookie"])
+
+    def test_authentication_static_assets_session_and_logout(self):
+        for path in ("/api/status", "/api/config", "/api/runs/anything"):
+            self.assertEqual(self.request(path)[0], 401)
+        for path in ("/", "/app.js", "/style.css"):
+            status, headers, body = self.request(path)
+            self.assertEqual(status, 200)
+            self.assertGreater(len(body), 100)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+            self.assertNotIn(b"private-marker", body)
+        self.login()
+        result = self.request("/api/status")
+        self.assertEqual(result[0], 200)
+        self.assertEqual(len(json.loads(result[2])["destinations"]), 3)
+        self.assertEqual(self.request("/api/logout", {})[0], 200)
+        self.assertEqual(self.request("/api/status")[0], 401)
+
+    def test_cross_site_host_and_csrf_rejected(self):
+        self.login()
+        for headers in ({"Host": "evil.invalid:%d" % self.server.server_port}, {"Sec-Fetch-Site": "cross-site"}):
+            self.assertEqual(self.request("/api/status", headers=headers)[0], 403)
+        for headers in ({"Origin": "http://evil.invalid"}, {"X-Scanner-Request": ""}):
+            self.assertEqual(self.request("/api/config", self.payload(), headers=headers)[0], 403)
+
+    def test_login_throttling_and_expired_sessions(self):
+        self.assertEqual(self.request("/api/login", {"token": "incorrect"})[0], 401)
+        self.assertEqual(self.request("/api/login", {"token": self.token})[0], 429)
+        self.server.login_after = 0
+        self.login()
+        self.server.sessions = {k: 0 for k in self.server.sessions}
+        self.assertEqual(self.request("/api/status")[0], 401)
+
+    def test_config_contract_conflicts_readonly_and_bad_request_sizes(self):
+        self.login()
+        _, _, data = self.request("/api/config")
+        config = json.loads(data)
+        payload = {"version": config["version"], "settings": config["settings"]}
+        self.assertEqual(self.request("/api/config", payload)[0], 200)
+        self.assertEqual(self.request("/api/config", payload)[0], 409)
+        self.dashboard.readonly = True
+        self.assertEqual(self.request("/api/config", payload)[0], 403)
+        self.assertEqual(self.request("/api/login", raw="{" + "x" * (128 * 1024))[0], 413)
+        self.assertEqual(self.request("/api/login", raw='{"token":NaN}')[0], 400)
+        self.assertEqual(self.request("/api/login", raw="{", headers={"Content-Type": "text/plain"})[0], 400)
+        self.assertEqual(self.request("/api/runs/../config.json")[0], 404)
+
+
+    def test_slow_request_headers_release_the_single_worker_at_total_deadline(self):
+        self.server.request_timeout = 0.3
+        connection = socket.create_connection(self.server.server_address)
+        connection.settimeout(1)
+        self.addCleanup(connection.close)
+        # Each fragment is within the idle timeout, but the whole request is
+        # not. An idle-only socket timeout would leave the worker occupied.
+        connection.sendall(b"G")
+        time.sleep(0.12)
+        connection.sendall(b"E")
+        time.sleep(0.12)
+        connection.sendall(b"T")
+        started = time.monotonic()
+        self.assertEqual(self.request("/")[0], 200)
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(connection.recv(1), b"")
+
+    def test_slow_request_body_shares_the_header_deadline(self):
+        self.server.request_timeout = 0.3
+        connection = socket.create_connection(self.server.server_address)
+        connection.settimeout(1)
+        self.addCleanup(connection.close)
+        headers = ("POST /api/login HTTP/1.0\r\nHost: 127.0.0.1:%s\r\n"
+                   "Origin: %s\r\nX-Scanner-Request: 1\r\nContent-Type: application/json\r\n"
+                   "Content-Length: 100\r\n" % (self.server.server_port, self.origin)).encode()
+        connection.sendall(headers)
+        time.sleep(0.12)
+        connection.sendall(b"\r\n{")
+        time.sleep(0.12)
+        connection.sendall(b'"')
+        started = time.monotonic()
+        self.assertEqual(self.request("/")[0], 200)
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertIn(b"408 Request Timeout", connection.recv(4096))
+
+    def test_input_deadline_does_not_limit_a_completed_request_computation(self):
+        self.login()
+        self.server.request_timeout = 0.1
+        snapshot = self.dashboard.snapshot()
+        def slow_snapshot():
+            time.sleep(0.2)
+            return snapshot
+        with mock.patch.object(self.dashboard, "snapshot", side_effect=slow_snapshot):
+            self.assertEqual(self.request("/api/status")[0], 200)
+
+    def test_bad_json_and_reset_connections_do_not_emit_server_tracebacks(self):
+        with mock.patch.object(self.server, "handle_error") as error:
+            # Older JSON decoders reject deep nesting; newer decoders accept
+            # this JSON but the array is still not a login payload.
+            self.assertIn(self.request("/api/login", raw="[" * 2000 + "]" * 2000)[0], (400, 401))
+            connection = socket.create_connection(self.server.server_address)
+            connection.sendall(b"GET /")
+            # A reset before completing a request must also release the worker.
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            connection.close()
+            self.assertEqual(self.request("/")[0], 200)
+            self.assertFalse(error.called)
+
+    def test_deep_local_config_returns_a_normal_error_and_recovers_after_fix(self):
+        self.login()
+        original = self.path.read_bytes()
+        self.path.write_text('{"general":' + '[' * 2000 + '0' + ']' * 2000 + '}')
+        with mock.patch.object(self.server, "handle_error") as error:
+            status, _, body = self.request("/api/config")
+            self.assertEqual(status, 400)
+            self.assertIn("配置", json.loads(body)["error"])
+            self.assertFalse(error.called)
+        self.assertFalse(Path(str(self.path) + ".web-backup").exists())
+        self.path.write_bytes(original)
+        self.assertEqual(self.request("/api/config")[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

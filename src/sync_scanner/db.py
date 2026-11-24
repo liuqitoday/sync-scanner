@@ -1,0 +1,392 @@
+"""Durable manifest and an in-memory scan shared by plan and run."""
+
+import configparser
+import fcntl
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+from .errors import ConfigError, LockBusy, ScannerError
+from .scanner import ScanStats, scan_source
+
+
+GUARD_SCHEMA = """
+CREATE TABLE guard_baseline (
+ source_id INTEGER PRIMARY KEY REFERENCES source(id), fingerprint TEXT NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE guard_file (
+ source_id INTEGER NOT NULL REFERENCES source(id), rel_path TEXT NOT NULL,
+ size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, PRIMARY KEY(source_id,rel_path));
+CREATE TABLE guard_hold (id INTEGER PRIMARY KEY CHECK(id=1), paused_at REAL NOT NULL, details TEXT NOT NULL);
+"""
+
+RETRY_SCHEMA = """
+CREATE TABLE retry_file (
+ file_id INTEGER NOT NULL REFERENCES file(id), dest_id INTEGER NOT NULL REFERENCES destination(id),
+ fingerprint TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+ failures INTEGER NOT NULL, next_retry_at REAL NOT NULL, stopped INTEGER NOT NULL,
+ reason TEXT NOT NULL, PRIMARY KEY(file_id,dest_id));
+CREATE TABLE retry_destination (
+ dest_id INTEGER PRIMARY KEY REFERENCES destination(id), fingerprint TEXT NOT NULL,
+ failures INTEGER NOT NULL, next_retry_at REAL NOT NULL, stopped INTEGER NOT NULL, reason TEXT NOT NULL);
+"""
+
+SCHEMA = """
+CREATE TABLE source (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, local_root TEXT NOT NULL, device INTEGER);
+CREATE TABLE destination (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, remote TEXT NOT NULL);
+CREATE TABLE source_dest (
+ source_id INTEGER NOT NULL REFERENCES source(id), dest_id INTEGER NOT NULL REFERENCES destination(id),
+ remote_base TEXT NOT NULL, fingerprint TEXT NOT NULL, parity_at REAL, adopted_at REAL,
+ PRIMARY KEY(source_id,dest_id));
+CREATE TABLE file (
+ id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES source(id), rel_path TEXT NOT NULL,
+ size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, inode INTEGER,
+ first_seen REAL NOT NULL, last_seen REAL NOT NULL, present INTEGER NOT NULL DEFAULT 1,
+ UNIQUE(source_id,rel_path));
+CREATE TABLE upload (
+ file_id INTEGER NOT NULL REFERENCES file(id), dest_id INTEGER NOT NULL REFERENCES destination(id),
+ fingerprint TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+ uploaded_at REAL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+ PRIMARY KEY(file_id,dest_id));
+CREATE TABLE remote_only (
+ source_id INTEGER NOT NULL, dest_id INTEGER NOT NULL, rel_path TEXT NOT NULL, size INTEGER NOT NULL,
+ PRIMARY KEY(source_id,dest_id,rel_path));
+CREATE TABLE run (
+ id INTEGER PRIMARY KEY, command TEXT NOT NULL, started_at REAL NOT NULL, finished_at REAL, status TEXT NOT NULL,
+ scanned INTEGER NOT NULL DEFAULT 0, new_count INTEGER NOT NULL DEFAULT 0,
+ changed_count INTEGER NOT NULL DEFAULT 0, missing_count INTEGER NOT NULL DEFAULT 0,
+ uploaded_count INTEGER NOT NULL DEFAULT 0, uploaded_bytes INTEGER NOT NULL DEFAULT 0,
+ error_count INTEGER NOT NULL DEFAULT 0, summary TEXT);
+CREATE TABLE run_dest (
+ run_id INTEGER NOT NULL REFERENCES run(id), dest_id INTEGER NOT NULL REFERENCES destination(id),
+ planned INTEGER NOT NULL DEFAULT 0, uploaded INTEGER NOT NULL DEFAULT 0,
+ failed INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,dest_id));
+CREATE TABLE batch (
+ id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES run(id), source_id INTEGER NOT NULL,
+ dest_id INTEGER NOT NULL, fingerprint TEXT NOT NULL, log_path TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'running', started_at REAL NOT NULL);
+CREATE TABLE batch_item (
+ batch_id INTEGER NOT NULL REFERENCES batch(id), file_id INTEGER NOT NULL REFERENCES file(id),
+ rel_path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, inode INTEGER,
+ PRIMARY KEY(batch_id,file_id));
+CREATE INDEX upload_status ON upload(dest_id,status);
+CREATE INDEX file_present ON file(source_id,present);
+""" + GUARD_SCHEMA + RETRY_SCHEMA + "PRAGMA user_version=3;"
+
+
+def _endpoint_definitions(conf):
+    """Read the non-secret fields used by both fingerprint algorithms."""
+    parser = configparser.ConfigParser(interpolation=None)
+    if os.path.exists(conf):
+        try:
+            with open(conf, encoding="utf-8") as stream:
+                parser.read_file(stream)
+        except (OSError, configparser.Error, UnicodeError):
+            raise ConfigError("无法读取 rclone 配置的 remote 定义")
+    return {remote: {key: parser[remote].get(key) for key in ("type", "url", "vendor", "root_folder_id", "user")}
+            for remote in parser.sections()}
+
+
+def fingerprint(config, source, destination, mapping, legacy=False, endpoints=None):
+    """Bind approvals to paths, selection rules, and the configured endpoint.
+
+    ``legacy`` reproduces the 0.4.0 identity for explicit ledger migration;
+    supplying endpoint definitions avoids rereading a checked config file.
+    """
+    endpoint = {}
+    conf = config["general"]["rclone_config"]
+    definitions = _endpoint_definitions(conf) if endpoints is None else endpoints
+    section = definitions.get(destination["remote"])
+    if section is not None:
+        endpoint = {key: section.get(key) for key in ("type", "url", "vendor", "root_folder_id")}
+        # A password rotation keeps the account identity. The old algorithm
+        # cannot establish which account supplied the existing copy evidence.
+        if not legacy and section.get("user"):
+            endpoint["user"] = section.get("user")
+    identity = {"root": source["root"], "include": source.get("include", []),
+                "exclude": source.get("exclude", []), "remote": destination["remote"],
+                "remote_base": mapping["remote_base"], "rclone_config": conf, "endpoint": endpoint}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+class Manifest:
+    def __init__(self, path, readonly=False, create=False, check_integrity=True, wait_for_readers=0):
+        self.path = Path(path).resolve()
+        self.readonly = readonly
+        self.connection = None
+        self.guard = None
+        exists = self.path.exists()
+        if not exists and not create:
+            raise ScannerError("manifest 不存在；请先执行 init → parity → adopt")
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # BSD/macOS flock on the database itself conflicts with SQLite's
+            # POSIX locks. A canonical, manifest-specific sidecar also protects
+            # callers using different configured PID lock paths.
+            guard_path = str(self.path) + ".guard"
+            if readonly and not os.path.exists(guard_path):
+                raise ScannerError("manifest 缺少并发保护文件；请先执行 scan 恢复")
+            self.guard = open(guard_path, "rb" if readonly else "a+b")
+            deadline = time.monotonic() + wait_for_readers
+            while True:
+                try:
+                    fcntl.flock(self.guard.fileno(), (fcntl.LOCK_SH if readonly else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if readonly or time.monotonic() >= deadline:
+                        raise
+                    # Only wait for readers. An exclusive owner (including an
+                    # orphaned rclone) must still fail immediately. The CLI
+                    # holds RunLock, so the dashboard starts no new reads.
+                    fcntl.flock(self.guard.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(self.guard.fileno(), fcntl.LOCK_UN)
+                    time.sleep(0.05)
+            exists = self.path.exists()
+            if readonly:
+                wal = Path(str(self.path) + "-wal")
+                if wal.exists() and wal.stat().st_size:
+                    raise ScannerError("manifest 有未 checkpoint 的 WAL；请先执行 scan 恢复，再运行只读命令")
+                uri = "file:" + quote(str(self.path), safe="/") + "?mode=ro&immutable=1"
+                self.connection = sqlite3.connect(uri, uri=True)
+            else:
+                self.connection = sqlite3.connect(str(self.path))
+            self.connection.row_factory = sqlite3.Row
+            self.connection.execute("PRAGMA foreign_keys=ON")
+            self.connection.execute("PRAGMA temp_store=MEMORY")
+            self.connection.execute("PRAGMA busy_timeout=0")
+            if not exists and create:
+                self.connection.executescript(SCHEMA)
+            if check_integrity and self.connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ScannerError("manifest 完整性检查失败；拒绝重建数据库")
+            self.schema_version = self.connection.execute("PRAGMA user_version").fetchone()[0]
+            if self.schema_version not in (1, 2, 3):
+                raise ScannerError("manifest schema 不受支持或数据库为空；拒绝自动重建")
+            expected = {"source", "destination", "source_dest", "file", "upload", "run", "batch", "batch_item"}
+            actual = {r[0] for r in self.connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not expected.issubset(actual):
+                raise ScannerError("manifest 缺少数据表；拒绝自动重建")
+            if self.schema_version >= 2 and not {"guard_baseline", "guard_file", "guard_hold"}.issubset(actual):
+                raise ScannerError("manifest 缺少异常变更保护表；拒绝自动重建")
+            if self.schema_version >= 3 and not {"retry_file", "retry_destination"}.issubset(actual):
+                raise ScannerError("manifest 缺少重试状态表；拒绝自动重建")
+            if not readonly:
+                self.connection.execute("PRAGMA journal_mode=WAL")
+                self.connection.execute("PRAGMA synchronous=FULL")
+                if self.schema_version < 3:
+                    # Atomic, additive migration. Never repurpose upload state
+                    # as a trusted local baseline without an explicit review.
+                    migration = (GUARD_SCHEMA if self.schema_version == 1 else "") + RETRY_SCHEMA
+                    self.connection.executescript("BEGIN IMMEDIATE;" + migration + "PRAGMA user_version=3; COMMIT;")
+                    self.schema_version = 3
+        except BlockingIOError:
+            self.close()
+            raise LockBusy()
+        except Exception:
+            self.close()
+            raise
+
+    @property
+    def conn(self):
+        return self.connection
+
+    @property
+    def fd(self):
+        return self.guard.fileno()
+
+    def close(self):
+        try:
+            if self.connection:
+                try:
+                    self.connection.rollback()
+                    if not self.readonly:
+                        self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except sqlite3.DatabaseError:
+                    # In particular, don't mask the original corruption error.
+                    pass
+                finally:
+                    self.connection.close()
+                    self.connection = None
+        finally:
+            if self.guard:
+                self.guard.close()
+                self.guard = None
+
+    def sync_config(self, config, allow_legacy_rebind=False):
+        def migration_error(name):
+            return ConfigError("%s 仍使用升级前的端点指纹；为保留审批和已上传记录，本次未更新配置。"
+                               "请先运行 scripts/migrate-endpoint-fingerprint.py，并提供升级前的 rclone.conf "
+                               "证明账号和端点没有改变；确实更换账号时请显式执行 adopt --mode remote。" % name)
+
+        with self.conn:
+            # Check the whole config before changing source/destination rows.
+            # A legacy hash omitted the account: neither retaining its approval
+            # nor replacing it automatically is a safe account migration.
+            endpoints = _endpoint_definitions(config["general"]["rclone_config"])
+            sources = {source["name"]: source for source in config["sources"]}
+            signatures = {}
+            for dest in config["destinations"]:
+                legacy_uploads = {}
+                for mapping in dest["maps"]:
+                    source = sources[mapping["source"]]
+                    sig = fingerprint(config, source, dest, mapping, endpoints=endpoints)
+                    signatures[(source["name"], dest["name"])] = sig
+                    old = self.conn.execute("""SELECT sd.fingerprint,sd.source_id FROM source_dest sd
+                      JOIN source s ON s.id=sd.source_id JOIN destination d ON d.id=sd.dest_id
+                      WHERE s.name=? AND d.name=?""", (source["name"], dest["name"])).fetchone()
+                    if not allow_legacy_rebind and old is not None:
+                        legacy = fingerprint(config, source, dest, mapping, legacy=True, endpoints=endpoints)
+                        if legacy != sig and old[0] == legacy:
+                            raise migration_error("%s/%s" % (dest["name"], source["name"]))
+                        if legacy != sig and old[0] == sig:
+                            legacy_uploads[legacy] = old[1]
+                if legacy_uploads:
+                    # A partial migration can update the mapping while leaving
+                    # old successful uploads unmatched. Check once per destination
+                    # using the existing dest_id index, before any metadata writes.
+                    hashes = sorted(legacy_uploads)
+                    placeholders = ",".join("?" for _ in hashes)
+                    scope = " OR ".join("(u.fingerprint=? AND f.source_id=?)" for _ in hashes)
+                    scope_values = tuple(value for sig in hashes for value in (sig, legacy_uploads[sig]))
+                    # Only a matching old hash needs the indexed file-id lookup;
+                    # unconfigured historical sources must not cause a false block.
+                    row = self.conn.execute("""SELECT 1 FROM upload u
+                      WHERE u.dest_id=(SELECT id FROM destination WHERE name=?)
+                      AND u.fingerprint IN (""" + placeholders + ") AND EXISTS ("
+                      "SELECT 1 FROM file f WHERE f.id=u.file_id AND (" + scope + ")) LIMIT 1",
+                      (dest["name"],) + tuple(hashes) + scope_values).fetchone()
+                    if row is not None:
+                        raise migration_error(dest["name"])
+            for source in config["sources"]:
+                self.conn.execute("""INSERT INTO source(name,local_root) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET
+                  device=CASE WHEN source.local_root=excluded.local_root THEN source.device ELSE NULL END,local_root=excluded.local_root""",
+                                  (source["name"], source["root"]))
+            for dest in config["destinations"]:
+                self.conn.execute("INSERT INTO destination(name,remote) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET remote=excluded.remote",
+                                  (dest["name"], dest["remote"]))
+                for mapping in dest["maps"]:
+                    source = sources[mapping["source"]]
+                    sid, did = self.ids(source["name"], dest["name"])
+                    sig = signatures[(source["name"], dest["name"])]
+                    old = self.conn.execute("SELECT fingerprint FROM source_dest WHERE source_id=? AND dest_id=?", (sid, did)).fetchone()
+                    if old is None or old[0] != sig:
+                        self.conn.execute("INSERT OR REPLACE INTO source_dest(source_id,dest_id,remote_base,fingerprint) VALUES(?,?,?,?)",
+                                          (sid, did, mapping["remote_base"], sig))
+
+    def ids(self, source_name, dest_name):
+        s = self.conn.execute("SELECT id FROM source WHERE name=?", (source_name,)).fetchone()
+        d = self.conn.execute("SELECT id FROM destination WHERE name=?", (dest_name,)).fetchone()
+        return (s[0] if s else -1, d[0] if d else -1)
+
+    def gate(self, config, source, dest, mapping):
+        sid, did = self.ids(source["name"], dest["name"])
+        row = self.conn.execute("SELECT * FROM source_dest WHERE source_id=? AND dest_id=?", (sid, did)).fetchone()
+        sig = fingerprint(config, source, dest, mapping)
+        return bool(row and row["fingerprint"] == sig and row["parity_at"] and row["adopted_at"])
+
+    def observe(self, sources, allow_device_change=False):
+        self.conn.executescript("""
+        DROP TABLE IF EXISTS temp.observed;
+        DROP TABLE IF EXISTS temp.scan_error;
+        CREATE TEMP TABLE observed(source TEXT,rel_path TEXT,size INTEGER,mtime_ns INTEGER,inode INTEGER,PRIMARY KEY(source,rel_path));
+        CREATE TEMP TABLE scan_error(source TEXT,prefix TEXT);
+        """)
+        stats = {}
+        self.devices = {}
+        with self.conn:
+            for source in sources:
+                try:
+                    device = os.stat(source["root"], follow_symlinks=False).st_dev
+                except OSError:
+                    raise ScannerError("源目录不存在或不可访问: %s" % source["root"])
+                old = self.conn.execute("SELECT device,local_root FROM source WHERE name=?", (source["name"],)).fetchone()
+                if old and old[1] == source["root"] and old[0] is not None and old[0] != device and not allow_device_change:
+                    raise ScannerError("源文件系统设备已变化，可能挂载丢失；确认挂载后执行 adopt: %s" % source["name"])
+                self.devices[source["name"]] = device
+                stat = ScanStats()
+                rows = ((source["name"], f.rel_path, f.size, f.mtime_ns, f.inode)
+                        for f in scan_source(source, stat))
+                self.conn.executemany("INSERT INTO observed VALUES(?,?,?,?,?)", rows)
+                self.conn.executemany("INSERT INTO scan_error VALUES(?,?)", ((source["name"], p) for p in stat.unsafe_prefixes))
+                stats[source["name"]] = stat.as_dict()
+        return stats
+
+    def scan_changes(self):
+        row = self.conn.execute("""SELECT
+          SUM(CASE WHEN f.id IS NULL THEN 1 ELSE 0 END) AS new_count,
+          SUM(CASE WHEN f.id IS NOT NULL AND (f.size!=o.size OR f.mtime_ns!=o.mtime_ns) THEN 1 ELSE 0 END) AS changed_count
+          FROM observed o LEFT JOIN source s ON s.name=o.source
+          LEFT JOIN file f ON f.source_id=s.id AND f.rel_path=o.rel_path""").fetchone()
+        return {key: row[key] or 0 for key in row.keys()}
+
+    def persist_observation(self, sources):
+        now = time.time()
+        with self.conn:
+            self.conn.execute("""INSERT INTO file(source_id,rel_path,size,mtime_ns,inode,first_seen,last_seen,present)
+              SELECT s.id,o.rel_path,o.size,o.mtime_ns,o.inode,?,?,1 FROM observed o JOIN source s ON s.name=o.source WHERE 1
+              ON CONFLICT(source_id,rel_path) DO UPDATE SET size=excluded.size,mtime_ns=excluded.mtime_ns,
+              inode=excluded.inode,last_seen=excluded.last_seen,present=1""", (now, now))
+            for source in sources:
+                self.conn.execute("UPDATE source SET device=? WHERE name=?", (self.devices[source["name"]], source["name"]))
+                self.conn.execute("""UPDATE file SET present=0 WHERE source_id=(SELECT id FROM source WHERE name=?)
+                  AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.source=? AND o.rel_path=file.rel_path)
+                  AND NOT EXISTS(SELECT 1 FROM scan_error e WHERE e.source=? AND
+                    (e.prefix='' OR file.rel_path=e.prefix OR substr(file.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))""",
+                                  (source["name"], source["name"], source["name"]))
+            self.conn.execute("UPDATE upload SET status='missing' WHERE status='ok' AND file_id IN (SELECT id FROM file WHERE present=0)")
+            self.conn.execute("""UPDATE upload SET status='ok' WHERE status='missing' AND uploaded_at IS NOT NULL
+              AND file_id IN (SELECT id FROM file WHERE present=1 AND file.size=upload.size AND file.mtime_ns=upload.mtime_ns)""")
+
+    def candidates(self, source, dest, sig, after=None, limit=-1):
+        """The sole diff implementation for both preview and execution."""
+        sid, did = self.ids(source["name"], dest["name"])
+        retry_columns = "0 AS retry_failures,0 AS retry_at,0 AS retry_stopped,NULL AS retry_reason"
+        retry_join = ""
+        if self.schema_version >= 3:
+            retry_columns = "COALESCE(r.failures,0) AS retry_failures,COALESCE(r.next_retry_at,0) AS retry_at,COALESCE(r.stopped,0) AS retry_stopped,r.reason AS retry_reason"
+            retry_join = "LEFT JOIN retry_file r ON r.file_id=f.id AND r.dest_id=u.dest_id AND r.fingerprint=u.fingerprint AND r.size=o.size AND r.mtime_ns=o.mtime_ns"
+        return self.conn.execute("""SELECT o.*,f.id AS file_id,COALESCE(u.attempts,0) AS attempts,u.status AS upload_status,
+          """ + retry_columns + """,
+          CASE WHEN f.id IS NULL THEN 'new'
+               WHEN u.file_id IS NULL THEN 'pending'
+               WHEN u.size!=o.size OR u.mtime_ns!=o.mtime_ns THEN 'changed' ELSE 'pending' END AS reason
+          FROM observed o LEFT JOIN file f ON f.source_id=? AND f.rel_path=o.rel_path
+          LEFT JOIN upload u ON u.file_id=f.id AND u.dest_id=? AND u.fingerprint=?
+          """ + retry_join + """
+          WHERE o.source=? AND NOT (u.file_id IS NOT NULL AND u.status IN ('ok','missing')
+            AND u.uploaded_at IS NOT NULL AND u.size=o.size AND u.mtime_ns=o.mtime_ns)
+          AND (? IS NULL OR o.rel_path>?) ORDER BY o.rel_path LIMIT ?""",
+                                 (sid, did, sig, source["name"], after, after, limit))
+
+    def mark_ok(self, file_id, dest_id, sig, size, mtime_ns):
+        self.conn.execute("""INSERT INTO upload(file_id,dest_id,fingerprint,size,mtime_ns,uploaded_at,status)
+          VALUES(?,?,?,?,?,?,'ok') ON CONFLICT(file_id,dest_id) DO UPDATE SET
+          fingerprint=excluded.fingerprint,size=excluded.size,mtime_ns=excluded.mtime_ns,
+          uploaded_at=excluded.uploaded_at,status='ok',last_error=NULL""",
+                          (file_id, dest_id, sig, size, mtime_ns, time.time()))
+        if self.schema_version >= 3:
+            self.conn.execute("DELETE FROM retry_file WHERE file_id=? AND dest_id=?", (file_id, dest_id))
+
+    def start_run(self, command):
+        with self.conn:
+            self.conn.execute("UPDATE run SET status='interrupted',finished_at=? WHERE finished_at IS NULL", (time.time(),))
+            cur = self.conn.execute("INSERT INTO run(command,started_at,status) VALUES(?,?,'running')", (command, time.time()))
+        return cur.lastrowid
+
+    def finish_run(self, run_id, result):
+        dests = result.get("destinations", {})
+        with self.conn:
+            self.conn.execute("""UPDATE run SET finished_at=?,status=?,scanned=?,new_count=?,changed_count=?,missing_count=?,
+              uploaded_count=?,uploaded_bytes=?,error_count=?,summary=? WHERE id=?""",
+                              (time.time(), result["status"], sum(s.get("files", 0) for s in result.get("sources", {}).values()),
+                               result.get("new_count", 0), result.get("changed_count", 0), result.get("missing_count", 0),
+                               sum(d.get("uploaded", 0) for d in dests.values()), sum(d.get("bytes", 0) for d in dests.values()),
+                               sum(d.get("failed", 0) for d in dests.values()) + sum(s.get("errors", 0) for s in result.get("sources", {}).values()),
+                               json.dumps(result, ensure_ascii=False), run_id))
+            for name, data in dests.items():
+                did = self.conn.execute("SELECT id FROM destination WHERE name=?", (name,)).fetchone()[0]
+                self.conn.execute("INSERT OR REPLACE INTO run_dest VALUES(?,?,?,?,?,?)",
+                                  (run_id, did, data.get("planned", 0), data.get("uploaded", 0), data.get("failed", 0), data.get("bytes", 0)))

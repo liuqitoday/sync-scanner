@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            python: "3.8"
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: ubuntu-latest
+            python: "3.13"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install rclone
+        run: |
+          curl -fsSL -o rclone.zip https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.zip
+          unzip -q rclone.zip
+          echo "RCLONE_TEST_BINARY=$PWD/rclone-v1.76.0-linux-amd64/rclone" >> "$GITHUB_ENV"
+          echo "$PWD/rclone-v1.76.0-linux-amd64" >> "$GITHUB_PATH"
+
+      - name: Syntax check
+        run: python -m compileall -q src tests scripts
+
+      - name: Tests (unit + real rclone integration)
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+      - name: Build release archive
+        run: python scripts/build-release.py --output dist

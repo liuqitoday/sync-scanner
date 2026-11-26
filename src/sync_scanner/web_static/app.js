@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = {snapshot: null, config: null, tab: "overview", timer: null, fetching: false, dirty: false, authenticated: false, saveError: "", busy: false, saving: false};
+const state = {snapshot: null, config: null, tab: "overview", timer: null, fetching: false, dirty: false, authenticated: false, saveError: "", busy: false, saving: false, dialogReturnFocus: null};
 const count = (value) => value == null ? "—" : Number(value).toLocaleString("zh-CN");
 const date = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "—";
 const bytes = (value) => {if (value == null) return "—"; let n = Number(value), i = 0; const units = ["B", "KiB", "MiB", "GiB", "TiB"]; while (n >= 1024 && i < 4) {n /= 1024; i++;} return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;};
@@ -9,8 +9,9 @@ const tag = (text, cls = "") => node("span", text, `tag ${cls}`);
 const commandNames = {run: "备份任务", scan: "本地扫描", adopt: "接管已有备份", init: "初始化", verify: "备份校验", parity: "映射校验", "retry-reset": "重置重试", "approve-changes": "批准变更"};
 const resultNames = {ok: "已完成", failed: "有未完成项", paused: "异常暂停", budget_exhausted: "预算已用尽", interrupted: "运行中断", running: "正在运行"};
 const reasonText = value => {const reasons = {"HTTP 401": "认证失败", "HTTP 403": "访问被拒绝", "HTTP 413": "文件超过服务限制", "HTTP 429": "网盘限制请求频率", "HTTP 507": "网盘存储空间不足", "HTTP 503": "服务暂时不可用", "HTTP 504": "网关超时"}; return reasons[value] ? `${reasons[value]}（${value}）` : value;};
-function notice(text) {$('message').hidden = !text; $('message').textContent = text || "";}
-function signedOut() {state.authenticated = false; state.config = null; state.dirty = false; clearTimeout(state.timer); $('run-dialog').close(); $('app').hidden = true; $('login').hidden = false;}
+function notice(text) {$('message').hidden = !text; $('message').textContent = text || ""; $('message').setAttribute("aria-live", text ? "polite" : "off");}
+function focusLogin() {window.setTimeout(() => $('token')?.focus({preventScroll: true}), 0);}
+function signedOut() {state.authenticated = false; state.config = null; state.dirty = false; clearTimeout(state.timer); if ($('run-dialog').open) $('run-dialog').close(); $('app').hidden = true; $('login').hidden = false; $('token').setAttribute("aria-invalid", "false"); focusLogin();}
 async function api(path, data) {
   const options = {credentials: "same-origin", cache: "no-store"};
   if (data !== undefined) Object.assign(options, {method: "POST", headers: {"Content-Type": "application/json", "X-Scanner-Request": "1"}, body: JSON.stringify(data)});
@@ -37,6 +38,24 @@ function renderRotation(data) {
     if (i === 0 && scheduled) day.append(tag("本日目标", "blue"));
     step.append(day, node("strong", name), node("div", dest?.remote || "", "remote")); return step;
   }));
+}
+function renderMetrics(data) {
+  const destinations = data.destinations || [];
+  const reports = data.ledger?.destinations || {};
+  const reportValues = destinations.map(dest => reports[dest.name]).filter(Boolean);
+  const pending = reportValues.reduce((total, report) => total + Number(report.pending || 0), 0);
+  const waiting = reportValues.reduce((total, report) => total + Number(report.retry_waiting || 0), 0);
+  const stopped = reportValues.reduce((total, report) => total + Number(report.retry_stopped || 0), 0);
+  const ready = reportValues.filter(report => !report.blocked && !report.paused).length;
+  const last = data.history?.[0];
+  $('metric-destinations').textContent = `${destinations.length} 个`;
+  $('metric-destinations-note').textContent = data.ledger ? `${ready} 个已就绪` : "等待首次账本统计";
+  $('metric-pending').textContent = data.ledger ? count(pending) : "—";
+  $('metric-pending-note').textContent = data.ledger ? `已备份 ${count(reportValues.reduce((total, report) => total + Number(report.ok || 0), 0))} 个` : "包含等待重试";
+  $('metric-retry').textContent = data.ledger ? count(waiting + stopped) : "—";
+  $('metric-retry-note').textContent = data.ledger ? `等待 ${count(waiting)} · 停止 ${count(stopped)}` : "等待或停止重试";
+  $('metric-last-run').textContent = last ? runStatus(last)[0] : "—";
+  $('metric-last-run-note').textContent = last ? (last.finished_at ? date(last.finished_at) : `开始于 ${date(last.started_at)}`) : "还没有运行摘要";
 }
 function renderActivity(data) {
   const panel = $('activity'); panel.className = "activity"; panel.replaceChildren();
@@ -96,6 +115,8 @@ function renderRuns(target, runs) {
     const dests = Object.entries(run.destinations || {}); const names = dests.map(([name]) => name).join("、") || (run.activity?.destinations || []).join("、") || "—";
     const detail = node("div", names, "run-count value"); detail.append(node("small", `上传 ${count(dests.reduce((n, [, d]) => n + (d.uploaded || 0), 0))} 个文件`));
     const transfer = node("div", bytes(dests.reduce((n, [, d]) => n + (d.bytes || 0), 0)), "run-transfer value"); transfer.append(node("small", run.elapsed != null ? `${Math.round(run.elapsed)} 秒` : "尚无结束摘要"));
+    row.setAttribute("aria-label", `${commandNames[run.command] || run.command || "任务"}，${label}，开始于 ${date(run.started_at)}。打开运行详情`);
+    row.setAttribute("aria-haspopup", "dialog");
     row.append(node("span", cls === "ok" ? "✓" : cls === "blue" ? "…" : "!", `run-icon ${cls}`), info, detail, transfer, tag(label, cls));
     row.addEventListener("click", () => openRun(run.id)); row.addEventListener("keydown", e => {if (e.key === "Enter" || e.key === " ") {e.preventDefault(); openRun(run.id);}});
     return row;
@@ -107,6 +128,8 @@ function renderHistory() {
   renderRuns($('recent-runs'), runs.slice(0, 4));
 }
 async function openRun(id) {
+  state.dialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  $('run-dialog').setAttribute("aria-busy", "true");
   $('run-dialog').showModal(); $('run-detail').replaceChildren(node("p", "正在读取…", "muted"));
   try {
     const detail = await api(`/api/runs/${encodeURIComponent(id)}`), s = detail.summary;
@@ -122,22 +145,23 @@ async function openRun(id) {
     for (const event of detail.events) {const item = node("div", null, "event"); item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("span", ` ${event.path}`), node("small", date(event.time))); body.append(item);}
     body.append(node("p", detail.note, "small muted"));
   } catch (error) {$('run-detail').replaceChildren(node("p", error.message, "error"));}
+  finally {$('run-dialog').setAttribute("aria-busy", "false"); if ($('run-dialog').open) $('close-dialog').focus({preventScroll: true});}
 }
 function schedule() {clearTimeout(state.timer); if (state.authenticated && $('auto-refresh').checked && !document.hidden) state.timer = setTimeout(refresh, 15000);}
 async function refresh() {
   if (state.fetching || !state.authenticated || document.hidden) {schedule(); return;}
-  state.fetching = true; $('refresh').disabled = true;
+  state.fetching = true; $('refresh').disabled = true; $('refresh').setAttribute("aria-busy", "true");
   try {
     const data = await api('/api/status'); state.snapshot = data; state.busy = data.busy;
     $('today').textContent = `${data.rotation.date || new Date().toLocaleDateString("sv-SE")} · NAS 备份`;
-    renderRotation(data); renderActivity(data); renderDestinations(data); renderHistory();
+    renderMetrics(data); renderRotation(data); renderActivity(data); renderDestinations(data); renderHistory();
     if (data.note) notice(data.note);
     else if (data.stale && data.busy) notice("任务正在运行，账本统计保留上次结果；当前阶段和传输信息继续更新。");
     else notice("");
     $('updated').textContent = `页面更新于 ${date(data.now)}`;
     if (state.config) updateSaveState();
   } catch (error) {notice(`${error.message}。页面保留上次结果，请稍后刷新。`);}
-  finally {state.fetching = false; $('refresh').disabled = false; schedule();}
+  finally {state.fetching = false; $('refresh').disabled = false; $('refresh').setAttribute("aria-busy", "false"); schedule();}
 }
 const fields = {
   general: {title: "限速与单次预算", fields: [["bwlimit", "上传限速", "text", "例如 2M、500K"], ["max_transfer", "传输预算", "text", "例如 20G；包含失败重传计数"], ["max_duration", "运行时长", "text", "例如 4h、30m；包含重试等待"], ["tpslimit", "每秒请求数", "number"], ["batch_size", "每批文件数", "integer"], ["max_file_size", "单文件上限", "optional", "留空表示不限制"], ["low_level_retries", "rclone 低层重试", "integer", "启用递增重试时建议设为 1"]]},
@@ -147,6 +171,7 @@ const fields = {
 };
 function updateSaveState() {
   const busy = state.busy, readonly = state.config?.readonly;
+  $('settings-form').setAttribute("aria-busy", state.saving ? "true" : "false");
   $('settings-fields').querySelectorAll('fieldset').forEach(group => {group.disabled = state.saving;});
   $('reload-config').disabled = state.saving;
   $('save-config').disabled = state.saving || !!busy || !!readonly || !state.dirty;
@@ -212,9 +237,12 @@ async function changeTab(tab) {
   for (const name of ["overview", "history", "settings"]) $(name).hidden = name !== tab;
   for (const button of document.querySelectorAll('[data-tab]')) {const active = button.dataset.tab === tab; button.classList.toggle('active', active); if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');}
   $('page-title').textContent = {overview: "备份概览", history: "运行记录", settings: "配置"}[tab];
+  if (window.location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
   if (tab === 'settings' && !state.config) await loadConfig();
+  const activeButton = document.querySelector(`[data-tab="${tab}"]`);
+  if (activeButton && document.activeElement?.closest?.('[data-tab]')) activeButton.focus({preventScroll: true});
 }
-$('login-form').addEventListener('submit', async (event) => {event.preventDefault(); const button = event.submitter; button.disabled = true; try {await api('/api/login', {token: $('token').value}); $('token').value = ''; $('login-error').textContent = ''; state.authenticated = true; $('login').hidden = true; $('app').hidden = false; await refresh(); if (state.tab === 'settings') await loadConfig();} catch (error) {$('login-error').textContent = error.message;} finally {button.disabled = false;}});
+$('login-form').addEventListener('submit', async (event) => {event.preventDefault(); const button = event.submitter || $('login-form').querySelector('button[type="submit"]'); button.disabled = true; button.setAttribute("aria-busy", "true"); $('login-error').textContent = ''; $('token').setAttribute("aria-invalid", "false"); try {await api('/api/login', {token: $('token').value}); $('token').value = ''; state.authenticated = true; $('login').hidden = true; $('app').hidden = false; await refresh(); const initialTab = ["overview", "history", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : state.tab; if (initialTab !== state.tab) await changeTab(initialTab); else if (state.tab === 'settings') await loadConfig();} catch (error) {$('login-error').textContent = error.message; $('token').setAttribute("aria-invalid", "true"); $('token').focus();} finally {button.disabled = false; button.setAttribute("aria-busy", "false");}});
 $('logout').onclick = async () => {try {await api('/api/logout', {}); signedOut();} catch (error) {notice(error.message);}};
 $('refresh').onclick = refresh;
 $('auto-refresh').onchange = schedule;
@@ -224,13 +252,19 @@ document.querySelector('.brand').onclick = event => {event.preventDefault(); cha
 $('show-history').onclick = () => changeTab('history');
 $('history-filter').onchange = renderHistory;
 $('close-dialog').onclick = () => $('run-dialog').close();
+$('run-dialog').addEventListener('close', () => {const target = state.dialogReturnFocus; state.dialogReturnFocus = null; if (target?.isConnected) target.focus({preventScroll: true});});
+$('run-dialog').addEventListener('click', event => {if (event.target === $('run-dialog')) $('run-dialog').close();});
+$('run-dialog').addEventListener('cancel', event => {event.preventDefault(); $('run-dialog').close();});
 $('reload-config').onclick = loadConfig;
 $('settings-form').addEventListener('submit', async event => {
   event.preventDefault(); if (state.saving || !state.config) return;
   const settings = JSON.parse(JSON.stringify(state.config.settings));
-  document.querySelectorAll('[data-section]').forEach(input => {const type = input.dataset.valueType; settings[input.dataset.section][input.dataset.key] = type === 'boolean' ? input.checked : ['integer', 'number'].includes(type) ? Number(input.value) : ['optional', 'date'].includes(type) && !input.value.trim() ? null : input.value.trim();});
+  let invalid = false;
+  document.querySelectorAll('[data-section]').forEach(input => {const type = input.dataset.valueType; const raw = input.value.trim(); const value = type === 'boolean' ? input.checked : ['integer', 'number'].includes(type) ? (raw === "" ? NaN : Number(raw)) : ['optional', 'date'].includes(type) && !raw ? null : raw; const badNumber = ['integer', 'number'].includes(type) && (!Number.isFinite(value) || !input.checkValidity()); if (badNumber) {input.setAttribute('aria-invalid', 'true'); invalid = true;} else {input.removeAttribute('aria-invalid'); settings[input.dataset.section][input.dataset.key] = value;}});
+  if (invalid) {state.saveError = '请填写有效的数字后再保存'; updateSaveState(); notice(state.saveError); const firstInvalid = document.querySelector('[aria-invalid="true"]'); firstInvalid?.focus(); return;}
   state.saving = true; state.saveError = ''; updateSaveState(); let saved = false;
   try {state.config = await api('/api/config', {version: state.config.version, settings}); state.busy = state.config.busy; state.dirty = false; state.saveError = ''; saved = true; notice('配置已保存，下一次任务生效。上一份配置已保留。');} catch (error) {state.saveError = error.message; notice(error.message);} finally {state.saving = false; updateSaveState(); if (saved && !state.busy) $('settings-state').textContent = '已保存，下一次任务生效';}
 });
 window.addEventListener('beforeunload', event => {if (state.dirty) {event.preventDefault(); event.returnValue = '';}});
-(async () => {try {await api('/api/config'); state.authenticated = true; $('login').hidden = true; $('app').hidden = false; await refresh();} catch (_) {signedOut();}})();
+window.addEventListener('hashchange', () => {if (state.authenticated && ["overview", "history", "settings"].includes(location.hash.slice(1))) changeTab(location.hash.slice(1));});
+(async () => {try {await api('/api/config'); state.authenticated = true; $('login').hidden = true; $('app').hidden = false; await refresh(); const initialTab = ["overview", "history", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview"; await changeTab(initialTab);} catch (_) {signedOut();}})();

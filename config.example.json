@@ -12,6 +12,7 @@
     "retries": 1,
     "low_level_retries": 1,
     "batch_size": 100,
+    "upload_order": "path",
     "max_file_size": null,
     "max_transfer": "20G",
     "max_duration": "4h",

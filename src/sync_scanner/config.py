@@ -25,6 +25,7 @@ DEFAULT_GENERAL = {
     "timeout": "5m",
     "contimeout": "30s",
     "batch_size": 100,
+    "upload_order": "path",
     "max_file_size": None,
     "missing_policy": "keep",
 }
@@ -306,6 +307,8 @@ def validate_config(config, config_path):
         valid_tpslimit = False
     if not valid_tpslimit:
         raise ConfigError("general.tpslimit 必须是大于 0 的有限数字")
+    if general["upload_order"] not in ("path", "size_desc"):
+        raise ConfigError("general.upload_order 必须是 path 或 size_desc")
     if general["missing_policy"] != "keep":
         raise ConfigError("v1 仅支持 missing_policy=keep，不移动或删除远端文件")
     if "hash_on_mtime_change" in general:

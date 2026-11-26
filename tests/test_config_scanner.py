@@ -38,6 +38,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(result["general"]["max_transfer"], "20G")
         self.assertEqual(result["general"]["retries"], 1)
         self.assertEqual(result["general"]["rclone"], "rclone")
+        self.assertEqual(result["general"]["upload_order"], "path")
         self.assertEqual(result["sources"][0]["exclude"], list(DEFAULT_EXCLUDES))
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["config.json"])
 
@@ -82,6 +83,7 @@ class ConfigTests(unittest.TestCase):
             ("missing_policy", "delete"), ("hash_on_mtime_change", True),
             ("max_duration", "0s"), ("max_transfer", "0"), ("bwlimit", "off"),
             ("max_transfer", None), ("tpslimit", 10 ** 400),
+            ("upload_order", "random"), ("upload_order", None),
             ("retries", 3),
             ("batch_size", -1), ("db", "../elsewhere.db"), ("rclone", "--help"),
         ]:

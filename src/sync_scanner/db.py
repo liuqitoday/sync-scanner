@@ -340,14 +340,35 @@ class Manifest:
             self.conn.execute("""UPDATE upload SET status='ok' WHERE status='missing' AND uploaded_at IS NOT NULL
               AND file_id IN (SELECT id FROM file WHERE present=1 AND file.size=upload.size AND file.mtime_ns=upload.mtime_ns)""")
 
-    def candidates(self, source, dest, sig, after=None, limit=-1):
-        """The sole diff implementation for both preview and execution."""
+    def candidates(self, source, dest, sig, after=None, limit=-1, order="path"):
+        """The sole diff implementation for both preview and execution.
+
+        ``order="size_desc"`` prioritises the largest pending files (using
+        rel_path as a stable tie-breaker) so a small number of large files
+        cannot be hidden behind a long tail of tiny files. ``after`` is a
+        rel_path for path order and a ``(size, rel_path)`` tuple for size order.
+        """
         sid, did = self.ids(source["name"], dest["name"])
         retry_columns = "0 AS retry_failures,0 AS retry_at,0 AS retry_stopped,NULL AS retry_reason"
         retry_join = ""
         if self.schema_version >= 3:
             retry_columns = "COALESCE(r.failures,0) AS retry_failures,COALESCE(r.next_retry_at,0) AS retry_at,COALESCE(r.stopped,0) AS retry_stopped,r.reason AS retry_reason"
             retry_join = "LEFT JOIN retry_file r ON r.file_id=f.id AND r.dest_id=u.dest_id AND r.fingerprint=u.fingerprint AND r.size=o.size AND r.mtime_ns=o.mtime_ns"
+        if order == "size_desc":
+            cursor = "AND (? IS NULL OR o.size < ? OR (o.size = ? AND o.rel_path > ?))"
+            if after is None:
+                cursor_values = (None, 0, 0, "")
+            elif isinstance(after, (tuple, list)) and len(after) == 2:
+                cursor_values = (after[0], after[0], after[0], after[1])
+            else:
+                raise ScannerError("size_desc 排序的游标必须是 (size, rel_path)")
+            ordering = "ORDER BY o.size DESC, o.rel_path"
+        elif order == "path":
+            cursor = "AND (? IS NULL OR o.rel_path>?)"
+            cursor_values = (after, after)
+            ordering = "ORDER BY o.rel_path"
+        else:
+            raise ScannerError("未知的候选文件排序: %s" % order)
         return self.conn.execute("""SELECT o.*,f.id AS file_id,COALESCE(u.attempts,0) AS attempts,u.status AS upload_status,
           """ + retry_columns + """,
           CASE WHEN f.id IS NULL THEN 'new'
@@ -358,8 +379,8 @@ class Manifest:
           """ + retry_join + """
           WHERE o.source=? AND NOT (u.file_id IS NOT NULL AND u.status IN ('ok','missing')
             AND u.uploaded_at IS NOT NULL AND u.size=o.size AND u.mtime_ns=o.mtime_ns)
-          AND (? IS NULL OR o.rel_path>?) ORDER BY o.rel_path LIMIT ?""",
-                                 (sid, did, sig, source["name"], after, after, limit))
+          """ + " " + cursor + " " + ordering + " LIMIT ?",
+                                 (sid, did, sig, source["name"]) + cursor_values + (limit,))
 
     def mark_ok(self, file_id, dest_id, sig, size, mtime_ns):
         self.conn.execute("""INSERT INTO upload(file_id,dest_id,fingerprint,size,mtime_ns,uploaded_at,status)

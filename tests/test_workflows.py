@@ -141,6 +141,18 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(all(d["uploaded"] == 0 for d in result["destinations"].values()))
         self.assertEqual(self.transport.calls, [])
 
+    def test_upload_order_size_desc_prefers_large_files(self):
+        self.adopt()
+        self.config["general"]["upload_order"] = "size_desc"
+        (self.local / "small").write_bytes(b"x")
+        (self.local / "large").write_bytes(b"x" * 300)
+        (self.local / "medium").write_bytes(b"x" * 30)
+        result = self.run_upload()
+        self.assertEqual(result["exit_code"], 0, result)
+        first_batch = self.copies()[0]
+        self.assertEqual(first_batch[1], "one")
+        self.assertEqual(first_batch[2], ["large", "medium"])
+
     def test_same_size_change_new_old_mtime_and_unicode_zero_length(self):
         self.adopt()
         self.change()

@@ -22,6 +22,8 @@ sync-scanner 用本地 SQLite 账本记录已经上传的文件，调用 rclone 
 
 0.4.3 修复状态页面在十万级文件账本上统计超时、始终显示“账本统计暂不可读”的问题：`status` 的计数改为在 SQLite 中聚合，只对待传文件逐行计算重试状态（实测 5.05 秒降到 2.33 秒）。
 
+0.4.4 增加 `general.upload_order`：默认 `path` 保持原有路径顺序；设为 `size_desc` 时优先上传最大的文件，适合大量小文件与少量大文件同时积压的首次迁移。
+
 详细需求见 [REQUIREMENTS.md](REQUIREMENTS.md)，实现取舍和验收清单见 [docs/DESIGN.md](docs/DESIGN.md)，本地测试及性能结果见 [docs/VALIDATION.md](docs/VALIDATION.md)。本仓库提供代码和本地测试；NAS 重启、OpenList / 阿里云真实传输、带宽实测及恢复演练需要在部署环境完成，不能由本地测试代替。
 
 ## 环境与安装
@@ -65,6 +67,7 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 | `retries` / `low_level_retries` | 默认 `1` / `5`；高层固定 1。启用应用层 retry 时建议低层设 1，示例已如此配置 |
 | `timeout` / `contimeout` | `5m` / `30s` |
 | `batch_size` | `100`，每批待传清单的文件数上限 |
+| `upload_order` | `path`，按相对路径排序；设为 `size_desc` 时优先上传最大的文件，适合大量小文件与少量大文件同时积压的场景 |
 | `max_file_size` | `null`，默认不限；可显式设为 `10G` 等 |
 | `log_keep` | `30`，保留的运行日志数量配置 |
 | `stale_lock_seconds` | `21600`，辅助识别残留锁；不允许强抢仍被占用的系统锁 |

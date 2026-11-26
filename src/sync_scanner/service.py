@@ -67,7 +67,8 @@ class Service:
                 entry = {"planned": 0, "bytes": 0, "retries": 0,
                          "ready": self.db.gate(self.config, source, dest, mapping)}
                 report["blocked"] = report["blocked"] or not entry["ready"]
-                for row in self.db.candidates(source, dest, sig):
+                for row in self.db.candidates(source, dest, sig,
+                                              order=self.config["general"].get("upload_order", "path")):
                     entry["planned"] += 1
                     entry["bytes"] += row["size"]
                     entry["retries"] += int(row["attempts"] > 0)
@@ -111,7 +112,8 @@ class Service:
         for mapping in dest["maps"]:
             source = self.sources[mapping["source"]]
             sig = fingerprint(self.config, source, dest, mapping)
-            for row in self.db.candidates(source, dest, sig):
+            for row in self.db.candidates(source, dest, sig,
+                                          order=self.config["general"].get("upload_order", "path")):
                 state = self.retry.state(row, gate)
                 summary[{"ready": "ready", "waiting": "retry_waiting", "stopped": "retry_stopped"}[state]] += 1
                 if state != "stopped" and (source["name"], row["rel_path"]) not in excluded and (row["retry_failures"] or gate["state"] == "waiting"):
@@ -411,6 +413,7 @@ class Service:
             return result
         self.db.persist_observation(selected_sources(self.config, destinations))
         general = self.config["general"]
+        upload_order = general.get("upload_order", "path")
         byte_limit = parse_size(max_transfer if max_transfer is not None else general["max_transfer"])
         seconds_limit = parse_duration(max_duration if max_duration is not None else general["max_duration"])
         spent = 0
@@ -451,10 +454,12 @@ class Service:
                         continue
                     after = None
                     while True:
-                        rows = list(self.db.candidates(source, dest, sig, after, general["batch_size"]))
+                        rows = list(self.db.candidates(source, dest, sig, after, general["batch_size"],
+                                                       order=upload_order))
                         if not rows:
                             break
-                        after = rows[-1]["rel_path"]
+                        last = rows[-1]
+                        after = (last["size"], last["rel_path"]) if upload_order == "size_desc" else last["rel_path"]
                         available = min(byte_limit - spent, dest_limit - dest_spent)
                         duration = remaining()
                         if available <= 0 or duration <= 0:

@@ -472,6 +472,26 @@ class ManifestTests(unittest.TestCase):
         (self.root / "rclone.conf").write_text("[webdav]\ntype = webdav\nurl = http://localhost:8080\nuser =\n")
         self.assertEqual(fingerprint(self.config, self.source, self.dest, self.mapping), previous)
 
+    def test_candidates_can_order_by_size_desc_with_stable_pagination(self):
+        for name, size in (("small", 10), ("large-b", 300), ("medium", 30), ("large-a", 300), ("large-c", 20)):
+            self.create(name, b"x" * size)
+        database = self.initialize()
+        try:
+            self.observe(database)
+            sig = fingerprint(self.config, self.source, self.dest, self.mapping)
+            first = list(database.candidates(self.source, self.dest, sig, limit=2, order="size_desc"))
+            self.assertEqual([row["rel_path"] for row in first], ["large-a", "large-b"])
+            second = list(database.candidates(self.source, self.dest, sig, (first[-1]["size"], first[-1]["rel_path"]),
+                                              limit=2, order="size_desc"))
+            self.assertEqual([row["rel_path"] for row in second], ["medium", "large-c"])
+            third = list(database.candidates(self.source, self.dest, sig, (second[-1]["size"], second[-1]["rel_path"]),
+                                             limit=2, order="size_desc"))
+            self.assertEqual([row["rel_path"] for row in third], ["small"])
+            with self.assertRaises(ScannerError):
+                list(database.candidates(self.source, self.dest, sig, "bad-cursor", order="size_desc"))
+        finally:
+            database.close()
+
     def test_same_size_modification_and_old_mtime_new_file_are_candidates(self):
         original = self.create("existing", b"1234")
         database = self.initialize()

@@ -1,6 +1,9 @@
 # 私有部署记录：真实地址、账号、会话号、文件计数。永远不要提交。
 private/
 
+# 本机分析报告（来自真实 NAS 的路径、计数和日志样本）
+analysis/
+
 # 本机配置与凭据
 config.json
 rclone.conf

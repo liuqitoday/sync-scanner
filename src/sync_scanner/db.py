@@ -340,15 +340,25 @@ class Manifest:
             self.conn.execute("""UPDATE upload SET status='ok' WHERE status='missing' AND uploaded_at IS NOT NULL
               AND file_id IN (SELECT id FROM file WHERE present=1 AND file.size=upload.size AND file.mtime_ns=upload.mtime_ns)""")
 
-    def candidates(self, source, dest, sig, after=None, limit=-1, order="path"):
+    def candidates(self, source, dest, sig, after=None, limit=-1, order="path", blacklist=()):
         """The sole diff implementation for both preview and execution.
 
         ``order="size_desc"`` prioritises the largest pending files (using
         rel_path as a stable tie-breaker) so a small number of large files
         cannot be hidden behind a long tail of tiny files. ``after`` is a
         rel_path for path order and a ``(size, rel_path)`` tuple for size order.
+
+        ``blacklist`` contains exact source-relative paths. They are excluded
+        in SQL rather than after pagination so a blacklisted file cannot shift
+        the cursor or reappear as a "pending" row in status output.
         """
         sid, did = self.ids(source["name"], dest["name"])
+        blacklist = tuple(blacklist or ())
+        blacklist_sql = ""
+        blacklist_values = ()
+        if blacklist:
+            blacklist_sql = "AND o.rel_path NOT IN (%s)" % ",".join("?" * len(blacklist))
+            blacklist_values = blacklist
         retry_columns = "0 AS retry_failures,0 AS retry_at,0 AS retry_stopped,NULL AS retry_reason"
         retry_join = ""
         if self.schema_version >= 3:
@@ -379,8 +389,8 @@ class Manifest:
           """ + retry_join + """
           WHERE o.source=? AND NOT (u.file_id IS NOT NULL AND u.status IN ('ok','missing')
             AND u.uploaded_at IS NOT NULL AND u.size=o.size AND u.mtime_ns=o.mtime_ns)
-          """ + " " + cursor + " " + ordering + " LIMIT ?",
-                                 (sid, did, sig, source["name"]) + cursor_values + (limit,))
+          """ + blacklist_sql + " " + cursor + " " + ordering + " LIMIT ?",
+                                 (sid, did, sig, source["name"]) + blacklist_values + cursor_values + (limit,))
 
     def mark_ok(self, file_id, dest_id, sig, size, mtime_ns):
         self.conn.execute("""INSERT INTO upload(file_id,dest_id,fingerprint,size,mtime_ns,uploaded_at,status)

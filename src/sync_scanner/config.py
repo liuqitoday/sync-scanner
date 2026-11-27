@@ -26,6 +26,7 @@ DEFAULT_GENERAL = {
     "contimeout": "30s",
     "batch_size": 100,
     "upload_order": "path",
+    "blacklist": [],
     "max_file_size": None,
     "missing_policy": "keep",
 }
@@ -159,6 +160,27 @@ def _patterns(value, label):
             raise ConfigError("{} 包含无效的 glob 路径".format(label))
         if pattern not in result:
             result.append(pattern)
+    return result
+
+
+def _relative_paths(value, label):
+    """Validate an exact, source-relative blacklist path list.
+
+    Blacklist entries are deliberately exact paths rather than globs: they are
+    compared in SQL against ``observed.rel_path`` so the same filter applies to
+    plan, run, retry summaries and the status page without changing the source
+    identity (and therefore without invalidating parity/adopt).
+    """
+    if not isinstance(value, list):
+        raise ConfigError("{} 必须是相对路径字符串数组".format(label))
+    result = []
+    for item in value:
+        path = _text(item, label)
+        if (path.startswith("/") or path.endswith("/") or "\\" in path
+                or any(part in ("", ".", "..") for part in path.split("/"))):
+            raise ConfigError("{} 只能包含精确的源相对文件路径: {}".format(label, path))
+        if path not in result:
+            result.append(path)
     return result
 
 
@@ -309,6 +331,7 @@ def validate_config(config, config_path):
         raise ConfigError("general.tpslimit 必须是大于 0 的有限数字")
     if general["upload_order"] not in ("path", "size_desc"):
         raise ConfigError("general.upload_order 必须是 path 或 size_desc")
+    general["blacklist"] = _relative_paths(general["blacklist"], "general.blacklist")
     if general["missing_policy"] != "keep":
         raise ConfigError("v1 仅支持 missing_policy=keep，不移动或删除远端文件")
     if "hash_on_mtime_change" in general:
@@ -350,7 +373,7 @@ def validate_config(config, config_path):
     remote_targets = {}
     for destination_value in destination_values:
         dest = dict(_object(destination_value, "destination"))
-        _keys(dest, ("name", "remote", "maps", "bwlimit", "max_transfer", "max_duration"), "destination")
+        _keys(dest, ("name", "remote", "maps", "bwlimit", "max_transfer", "max_duration", "timeout", "contimeout"), "destination")
         name = _name(dest.get("name"), "destination.name")
         if name in destination_names:
             raise ConfigError("destination.name 重复: {}".format(name))

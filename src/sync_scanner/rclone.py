@@ -250,14 +250,16 @@ class Rclone:
                     if base == "/dav" or base.startswith("/dav/"):
                         raise ConfigError("remote_base repeats /dav already present in the rclone URL")
 
-    def _common(self):
+    def _common(self, destination=None):
         g = self.general
+        timeout = destination.get("timeout", g.get("timeout", "5m")) if destination else g.get("timeout", "5m")
+        contimeout = destination.get("contimeout", g.get("contimeout", "30s")) if destination else g.get("contimeout", "30s")
         return ["--config", self.config_path, "--ask-password=false",
                 "--use-json-log", "--log-level", "ERROR",
                 "--retries", str(g.get("retries", 1)),
                 "--low-level-retries", str(g.get("low_level_retries", 5)),
-                "--timeout", str(g.get("timeout", "5m")),
-                "--contimeout", str(g.get("contimeout", "30s")),
+                "--timeout", str(timeout),
+                "--contimeout", str(contimeout),
                 "--tpslimit", str(g.get("tpslimit", 0.5)),
                 "--tpslimit-burst", "1"]
 
@@ -310,7 +312,7 @@ class Rclone:
     def list_files(self, destination, mapping):
         """The only recursive remote operation; caller uses it during adopt."""
         arguments = ["lsjson", "-R", "--files-only", remote_path(destination, mapping)]
-        arguments += self._common()
+        arguments += self._common(destination)
         with tempfile.TemporaryFile(mode="w+b") as output:
             code, _, _ = self._execute(arguments, stdout=output)
             if code != 0:
@@ -335,7 +337,7 @@ class Rclone:
 
     def stat(self, destination, mapping, rel_path):
         arguments = ["lsjson", "--stat", remote_path(destination, mapping, rel_path)]
-        code, output, error = self._execute(arguments + self._common())
+        code, output, error = self._execute(arguments + self._common(destination))
         if code in (3, 4):
             diagnostic = error.decode("utf-8", errors="replace").lower()
             if not any(word in diagnostic for word in ("unauthorized", "forbidden", "401", "403")):
@@ -356,7 +358,7 @@ class Rclone:
     def download(self, destination, mapping, rel_path, target):
         arguments = ["copyto", remote_path(destination, mapping, rel_path), target,
                      "--ignore-times", "--transfers", "1"]
-        code, _, _ = self._execute(arguments + self._common(), stdout=subprocess.DEVNULL)
+        code, _, _ = self._execute(arguments + self._common(destination), stdout=subprocess.DEVNULL)
         if code != 0:
             raise ScannerError(self._error("download", destination, code))
 
@@ -383,8 +385,8 @@ class Rclone:
             # would upload successful files again. Retry pending paths next run.
             "--retries", "1",
             "--low-level-retries", str(g.get("low_level_retries", 5)),
-            "--timeout", str(g.get("timeout", "5m")),
-            "--contimeout", str(g.get("contimeout", "30s")),
+            "--timeout", str(destination.get("timeout", g.get("timeout", "5m"))),
+            "--contimeout", str(destination.get("contimeout", g.get("contimeout", "30s"))),
             "--max-transfer", "%dB" % max_bytes,
             "--max-duration", "%.6fs" % max_seconds,
             # HARD also cuts the current stream, including a changing source.

@@ -17,7 +17,7 @@ from urllib.request import urlopen
 from urllib.parse import urlsplit
 
 from sync_scanner.errors import ConfigError, ScannerError
-from sync_scanner.rclone import Rclone, _iter_json_array, read_log, remote_path
+from sync_scanner.rclone import Rclone, _iter_json_array, read_failures, read_log, remote_path
 
 
 class RcloneUnitTests(unittest.TestCase):
@@ -68,6 +68,29 @@ class RcloneUnitTests(unittest.TestCase):
         for path in ("../a", "a/../b", "/a", "a\nb", "a\rb", "a//b"):
             with self.subTest(path=path), self.assertRaises(ScannerError):
                 remote_path(self.destination, self.mapping, path)
+
+    def test_read_failures_keeps_http_500_file_scoped(self):
+        path = self.root / "failure.jsonl"
+        path.write_text(json.dumps({
+            "level": "error",
+            "msg": "Failed to copy: unchunked simple update failed: Internal Server Error: 500 Internal Server Error",
+            "object": "a",
+        }) + "\n")
+        failures, shared = read_failures(str(path))
+        self.assertIsNone(shared)
+        self.assertEqual(failures["a"]["scope"], "file")
+        self.assertEqual(failures["a"]["reason"], "HTTP 500")
+
+    def test_read_failures_keeps_response_header_timeout_file_scoped(self):
+        path = self.root / "timeout.jsonl"
+        path.write_text(json.dumps({
+            "level": "error",
+            "msg": "Failed to copy: unchunked simple update failed: net/http: timeout awaiting response headers",
+            "object": "a",
+        }) + "\n")
+        failures, shared = read_failures(str(path))
+        self.assertIsNone(shared)
+        self.assertEqual(failures["a"]["scope"], "file")
 
     def test_read_log_uses_success_evidence_and_actual_transfer_counter(self):
         path = self.root / "attempt.jsonl"
@@ -124,6 +147,7 @@ class RcloneUnitTests(unittest.TestCase):
 
     def test_copy_is_forced_restricted_and_hard_budgeted(self):
         path = str(self.root / "new.jsonl")
+        self.destination.update(timeout="9m", contimeout="45s")
         with mock.patch.object(self.rclone, "_execute", return_value=(10, b"", b"")) as run:
             result = self.rclone.copy({"root": str(self.root)}, self.destination, self.mapping,
                                       str(self.root / "files.txt"), path, 23, 1.25)
@@ -135,6 +159,8 @@ class RcloneUnitTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--cutoff-mode") + 1], "HARD")
         self.assertEqual(argv[argv.index("--transfers") + 1], "1")
         self.assertEqual(argv[argv.index("--retries") + 1], "1")
+        self.assertEqual(argv[argv.index("--timeout") + 1], "9m")
+        self.assertEqual(argv[argv.index("--contimeout") + 1], "45s")
         self.assertTrue(result.budget_exhausted)
         self.assertIsNone(result.bytes_transferred)
         with self.assertRaises(ScannerError):

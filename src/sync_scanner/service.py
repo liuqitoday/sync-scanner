@@ -48,6 +48,17 @@ class Service:
         self.clock = clock or time
         self.retry = RetryState(config, manifest, self.clock)
 
+    def _blacklist(self):
+        """Exact source-relative paths that must never enter an upload batch."""
+        return tuple(self.config["general"].get("blacklist", ()))
+
+    def _blacklist_sql(self, column):
+        """Return a parameterized SQL suffix for status-count queries."""
+        blacklist = self._blacklist()
+        if not blacklist:
+            return "", ()
+        return " AND " + column + " NOT IN (" + ",".join("?" * len(blacklist)) + ")", blacklist
+
     def observe(self, destinations):
         sources = self.config["sources"] if self.change_guard.active else selected_sources(self.config, destinations)
         return self.db.observe(sources)
@@ -68,7 +79,8 @@ class Service:
                          "ready": self.db.gate(self.config, source, dest, mapping)}
                 report["blocked"] = report["blocked"] or not entry["ready"]
                 for row in self.db.candidates(source, dest, sig,
-                                              order=self.config["general"].get("upload_order", "path")):
+                                              order=self.config["general"].get("upload_order", "path"),
+                                              blacklist=self._blacklist()):
                     entry["planned"] += 1
                     entry["bytes"] += row["size"]
                     entry["retries"] += int(row["attempts"] > 0)
@@ -113,7 +125,8 @@ class Service:
             source = self.sources[mapping["source"]]
             sig = fingerprint(self.config, source, dest, mapping)
             for row in self.db.candidates(source, dest, sig,
-                                          order=self.config["general"].get("upload_order", "path")):
+                                          order=self.config["general"].get("upload_order", "path"),
+                                          blacklist=self._blacklist()):
                 state = self.retry.state(row, gate)
                 summary[{"ready": "ready", "waiting": "retry_waiting", "stopped": "retry_stopped"}[state]] += 1
                 if state != "stopped" and (source["name"], row["rel_path"]) not in excluded and (row["retry_failures"] or gate["state"] == "waiting"):
@@ -455,7 +468,7 @@ class Service:
                     after = None
                     while True:
                         rows = list(self.db.candidates(source, dest, sig, after, general["batch_size"],
-                                                       order=upload_order))
+                                                       order=upload_order, blacklist=self._blacklist()))
                         if not rows:
                             break
                         last = rows[-1]
@@ -726,6 +739,7 @@ class Service:
                 # unreadable. Only pending rows need per-row retry bookkeeping.
                 ok_test = ("f.present=1 AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL"
                            " AND f.size=u.size AND f.mtime_ns=u.mtime_ns")
+                blacklist_sql, blacklist_values = self._blacklist_sql("f.rel_path")
                 counts = self.db.conn.execute(
                     "SELECT COUNT(*) AS total,"
                     " COALESCE(SUM(CASE WHEN f.present=0 THEN 1 ELSE 0 END),0) AS missing,"
@@ -733,15 +747,16 @@ class Service:
                     " COALESCE(SUM(CASE WHEN f.present=1 AND COALESCE((" + ok_test + "),0)=0"
                     " AND u.status='error' THEN 1 ELSE 0 END),0) AS failed"
                     " FROM file f LEFT JOIN upload u ON u.file_id=f.id AND u.dest_id=? AND u.fingerprint=?"
-                    " WHERE f.source_id=?", (did, sig, sid)).fetchone()
+                    " WHERE f.source_id=?" + blacklist_sql, (did, sig, sid) + blacklist_values).fetchone()
                 report["missing"] += counts["missing"]
                 report["ok"] += counts["ok_count"]
                 report["pending"] += counts["total"] - counts["missing"] - counts["ok_count"]
                 report["failed"] += counts["failed"]
                 rows = self.db.conn.execute("""SELECT f.rel_path,u.status,
                   """ + retry_columns + """ FROM file f LEFT JOIN upload u ON u.file_id=f.id AND u.dest_id=? AND u.fingerprint=?
-                  """ + retry_join + " WHERE f.source_id=? AND f.present=1 AND COALESCE((" + ok_test + "),0)=0",
-                  (did, sig, sid))
+                  """ + retry_join + " WHERE f.source_id=? AND f.present=1 AND COALESCE((" + ok_test + "),0)=0"
+                  + blacklist_sql,
+                  (did, sig, sid) + blacklist_values)
                 for row in rows:
                     state = self.retry.state(row, gate)
                     report[{"ready": "ready", "waiting": "retry_waiting", "stopped": "retry_stopped"}[state]] += 1

@@ -68,18 +68,19 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 | `timeout` / `contimeout` | `5m` / `30s` |
 | `batch_size` | `100`，每批待传清单的文件数上限 |
 | `upload_order` | `path`，按相对路径排序；设为 `size_desc` 时优先上传最大的文件，适合大量小文件与少量大文件同时积压的场景 |
+| `blacklist` | `[]`，精确的源相对文件路径列表；这些文件不进入 plan/run/status 的待传统计，也不改变 source 指纹，后续需人工上传 |
 | `max_file_size` | `null`，默认不限；可显式设为 `10G` 等 |
 | `log_keep` | `30`，保留的运行日志数量配置 |
 | `stale_lock_seconds` | `21600`，辅助识别残留锁；不允许强抢仍被占用的系统锁 |
 | `missing_policy` | `keep`，保留远端文件 |
 
-大小后缀按 1024 进制解析；预算和时长必须大于 0。destination 可设置自己的 `bwlimit`、`max_transfer`、`max_duration`。目的地预算是全局预算之外的额外上限，不会扩大本次 run 的总额度。`20G` 是单次运行预算，手动重复执行会重新取得额度；它不是跨运行累计的每日配额。
+大小后缀按 1024 进制解析；预算和时长必须大于 0。destination 可设置自己的 `bwlimit`、`max_transfer`、`max_duration`、`timeout`、`contimeout`。目的地预算是全局预算之外的额外上限，不会扩大本次 run 的总额度。`20G` 是单次运行预算，手动重复执行会重新取得额度；它不是跨运行累计的每日配额。给慢速 WebDAV 端点单独放大 `timeout` 不会拖慢其他目的地。
 
 上传使用 `--cutoff-mode HARD`，planner 先选取完整文件大小不超过剩余额度的清单；文件恰好等于额度时可以上传。不适合剩余额度的文件留待后续运行，rclone 仍会在传输过程中执行字节与时长截止，限制重试等额外消耗。
 
 预算按 rclone 的 `stats.bytes` 保守记账，包含它报告的失败和重试读量；这不是精确的网络发送量。v1.76.0 实测：HARD 设置 `--max-transfer 1B` 时，HTTP 接收端实际只收到 1 字节，日志却记为 32,768 字节，因为 rclone 先统计缓冲读取量、随后裁剪可发送的数据。因此摘要的 `bytes` 可能高于实际上传量，并使本次运行提前停止；它也不覆盖协议头与 TCP 重传等网卡层开销。没有可靠计数时，程序保守扣除该批已授予的额度。
 
-source 支持 `include` 和 `exclude` glob 数组。默认剪枝 `@eaDir`、`#recycle`、`@tmp`、`@synoconfd`、`.stfolder`。不默认排除 `.git`、`node_modules` 或其他用户数据；需要时显式加入。无 `/` 的规则按任意层级的名称匹配，带 `/` 的规则按相对路径匹配，`**` 可跨目录，尾部 `/` 表示目录。`include` 为空时包含全部符合条件的普通文件。符号链接不跟随。
+source 支持 `include` 和 `exclude` glob 数组。默认剪枝 `@eaDir`、`#recycle`、`@tmp`、`@synoconfd`、`.stfolder`。不默认排除 `.git`、`node_modules` 或其他用户数据；需要时显式加入。无 `/` 的规则按任意层级的名称匹配，带 `/` 的规则按相对路径匹配，`**` 可跨目录，尾部 `/` 表示目录。`include` 为空时包含全部符合条件的普通文件。符号链接不跟随。`general.blacklist` 是独立于 source 指纹的精确文件黑名单，适合临时跳过已知会让远端失败的大文件；不要把它和 source.exclude 混用（后者会改变指纹并触发重新接管）。
 
 未知配置项会报错。v1 不实现 `hash_on_mtime_change=true`、`missing_policy=archive/delete`、通知命令钩子、并行目的地或任意 rclone 参数注入；这些选项不能静默启用。
 

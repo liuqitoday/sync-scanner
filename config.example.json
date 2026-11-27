@@ -13,6 +13,7 @@
     "low_level_retries": 1,
     "batch_size": 100,
     "upload_order": "path",
+    "blacklist": [],
     "max_file_size": null,
     "max_transfer": "20G",
     "max_duration": "4h",
@@ -56,6 +57,7 @@
       "name": "115",
       "remote": "openlist",
       "bwlimit": "2M",
+      "timeout": "10m",
       "maps": [
         { "source": "homes", "remote_base": "/115_open/disk/Synology/DSM" },
         { "source": "sharephoto", "remote_base": "/115_open/disk/Synology/DSM_SharePhoto" }

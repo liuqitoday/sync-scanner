@@ -39,6 +39,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(result["general"]["retries"], 1)
         self.assertEqual(result["general"]["rclone"], "rclone")
         self.assertEqual(result["general"]["upload_order"], "path")
+        self.assertEqual(result["general"]["blacklist"], [])
         self.assertEqual(result["sources"][0]["exclude"], list(DEFAULT_EXCLUDES))
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["config.json"])
 
@@ -178,12 +179,32 @@ class ConfigTests(unittest.TestCase):
             self.load()
 
     def test_destination_limits_and_user_excludes(self):
-        self.config["destinations"][0].update(bwlimit=1024, max_transfer="1G", max_duration="10m")
+        self.config["destinations"][0].update(bwlimit=1024, max_transfer="1G", max_duration="10m",
+                                             timeout="10m", contimeout="45s")
         self.config["sources"][0]["exclude"] = [".git", "*.tmp", "@eaDir"]
         result = self.load()
         self.assertEqual(result["destinations"][0]["bwlimit"], "1024B")
+        self.assertEqual(result["destinations"][0]["timeout"], "10m")
+        self.assertEqual(result["destinations"][0]["contimeout"], "45s")
         self.assertEqual(result["sources"][0]["exclude"].count("@eaDir"), 1)
         self.assertIn("*.tmp", result["sources"][0]["exclude"])
+
+    def test_blacklist_accepts_only_exact_relative_paths(self):
+        self.config["general"]["blacklist"] = ["a/b.mov", "a/b.mov", "照片/有 空格.jpg"]
+        result = self.load()
+        self.assertEqual(result["general"]["blacklist"], ["a/b.mov", "照片/有 空格.jpg"])
+        for value in ("a", ["../a"], ["/a"], ["a/"], ["a//b"], ["a\\b"]):
+            config = copy.deepcopy(self.config)
+            config["general"]["blacklist"] = value
+            with self.subTest(value=value), self.assertRaises(ConfigError):
+                self.load(config)
+
+    def test_destination_timeout_must_be_positive(self):
+        for key in ("timeout", "contimeout"):
+            self.config["destinations"][0][key] = "0s"
+            with self.subTest(key=key), self.assertRaises(ConfigError):
+                self.load()
+            del self.config["destinations"][0][key]
 
 
 class ScannerTests(unittest.TestCase):

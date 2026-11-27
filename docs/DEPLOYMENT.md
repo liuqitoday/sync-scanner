@@ -106,7 +106,7 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 ]
 ```
 
-`name` 是独立记账和轮换身份，必须各不相同；`remote` 是连接配置，可相同；`remote_base` 是相对于 WebDAV URL 根目录的挂载路径，不能再重复 `/dav`。比如 `homes/alice/a.jpg` 对应 `openlist:/115_open/disk/Synology/DSM/alice/a.jpg`，下一目的地则使用它自己的路径。
+`name` 是独立记账和轮换身份，必须各不相同；`remote` 是连接配置，可相同；`remote_base` 是相对于 WebDAV URL 根目录的挂载路径，不能再重复 `/dav`。比如 `homes/alice/a.jpg` 对应 `openlist:/115_open/disk/Synology/DSM/alice/a.jpg`，下一目的地则使用它自己的路径。目的地还可以单独设置 `timeout` / `contimeout`：慢速 OpenList/115 建议 `10m`，其他目的地仍用默认 `5m`。`general.blacklist` 可列出精确的源相对文件路径，跳过已知无法完成的单个文件；它不改变 source 指纹。
 
 同一个 remote 下各目的地的路径不能相同或相互包含，配置检查会拒绝这种情况。目的地失败不会因共用 remote 而直接暂停其他目的地；如果 OpenList 整个服务不可用，其他目的地轮到时也可能各自失败。改变已部署目的地的 remote、URL、user 或 remote_base 后，须重新 adopt 验证新映射；不要沿用旧路径的成功记录。
 

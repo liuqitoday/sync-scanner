@@ -186,6 +186,24 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(len(status["one"]["retry_files"]), 6)
         self.assertEqual(status["two"]["retry_stopped"], 0)
 
+    def test_http_500_is_file_scoped_when_other_files_succeed(self):
+        self.clock = Clock()
+        self.adopt()
+        (self.local / "a").write_bytes(b"a")
+        (self.local / "b").write_bytes(b"b")
+        self.transport.fail_paths.add("b")
+        original = self.transport.copy
+
+        def copy(*args):
+            result = original(*args)
+            result.failures = {"b": classify_error(
+                "Failed to copy: unchunked simple update failed: Internal Server Error: 500 Internal Server Error")}
+            return result
+        self.transport.copy = copy
+        result = self.run_upload(self.destinations[:1])
+        self.assertEqual(result["destinations"]["one"]["failed"], 1)
+        self.assertEqual(result["destinations"]["one"]["retry_destination"]["state"], "ready")
+
     def test_recovered_low_level_error_does_not_pause_successful_destination(self):
         self.enable()
         self.adopt()

@@ -472,6 +472,22 @@ class ManifestTests(unittest.TestCase):
         (self.root / "rclone.conf").write_text("[webdav]\ntype = webdav\nurl = http://localhost:8080\nuser =\n")
         self.assertEqual(fingerprint(self.config, self.source, self.dest, self.mapping), previous)
 
+    def test_candidates_blacklist_filters_exact_paths_before_pagination(self):
+        self.create("a", b"a")
+        self.create("b", b"bb")
+        database = self.initialize()
+        try:
+            self.observe(database)
+            sig = fingerprint(self.config, self.source, self.dest, self.mapping)
+            self.assertEqual([row["rel_path"] for row in database.candidates(
+                self.source, self.dest, sig, blacklist=["a"])], ["b"])
+            self.assertEqual([row["rel_path"] for row in database.candidates(
+                self.source, self.dest, sig, limit=1, order="size_desc", blacklist=["a"])], ["b"])
+            self.assertEqual(list(database.candidates(
+                self.source, self.dest, sig, blacklist=["a", "b"])), [])
+        finally:
+            database.close()
+
     def test_candidates_can_order_by_size_desc_with_stable_pagination(self):
         for name, size in (("small", 10), ("large-b", 300), ("medium", 30), ("large-a", 300), ("large-c", 20)):
             self.create(name, b"x" * size)

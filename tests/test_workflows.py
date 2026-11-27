@@ -153,6 +153,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(first_batch[1], "one")
         self.assertEqual(first_batch[2], ["large", "medium"])
 
+    def test_blacklist_skips_exact_file_in_plan_run_and_status(self):
+        self.adopt()
+        (self.local / "keep").write_bytes(b"keep")
+        (self.local / "skip").write_bytes(b"skip")
+        self.config["general"]["blacklist"] = ["skip"]
+        plan = self.service.plan(self.destinations)
+        self.assertEqual(plan["destinations"]["one"]["planned"], 1)
+        self.service.observe(self.destinations)
+        self.db.persist_observation([self.config["sources"][0]])
+        status = self.service.status(self.destinations)["destinations"]["one"]
+        self.assertEqual((status["ok"], status["pending"]), (1, 1))
+        result = self.run_upload()
+        self.assertEqual(result["exit_code"], 0, result)
+        self.assertEqual(result["destinations"]["one"]["uploaded"], 1)
+        self.assertEqual(self.copies()[0][2], ["keep"])
+        self.assertEqual(self.service.status(self.destinations)["destinations"]["one"]["pending"], 0)
+
     def test_same_size_change_new_old_mtime_and_unicode_zero_length(self):
         self.adopt()
         self.change()

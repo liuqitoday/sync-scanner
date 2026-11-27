@@ -127,7 +127,8 @@
           <div id="settings-fields" class="settings-grid"></div>
           <div class="save-bar"><p id="settings-state" class="muted small" role="status" aria-live="polite"></p><button type="button" id="reload-config">重新载入</button><button type="submit" class="primary" id="save-config">保存配置</button></div>
         </form>
-        <section class="section mapping-section"><div class="section-title"><div><p class="eyebrow">路径映射</p><h2>源目录与目的地映射</h2></div></div><p class="muted small">这些路径仅供查看。修改路径或账号需在 NAS 编辑配置，并重新核对接管结果。</p><div id="mappings"></div></section>
+        <section id="source-filter-section" class="section filter-section" hidden><div class="section-title"><div><p class="eyebrow">源目录规则</p><h2>文件筛选</h2></div><span class="tag blue">只读</span></div><p class="muted small filter-intro">这里显示每个源目录当前实际生效的文件规则。排除规则包含程序内置的默认规则，也包含 <code>config.json</code> 中为该源追加的规则；页面暂不支持修改，调整后请重新载入配置。</p><div id="source-filters"></div></section>
+        <section id="mapping-section" class="section mapping-section" hidden><div class="section-title"><div><p class="eyebrow">路径映射</p><h2>源目录与目的地映射</h2></div></div><p class="muted small">这些路径仅供查看。修改路径或账号需在 NAS 编辑配置，并重新核对接管结果。</p><div id="mappings"></div></section>
       </section>
 
       <footer><span id="updated">尚未更新</span><span>页面可见时每 15 秒刷新，后台暂停。</span></footer>

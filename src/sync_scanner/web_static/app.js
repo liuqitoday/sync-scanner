@@ -103,7 +103,10 @@ function renderDestinations(data) {
     const status = node("td"); status.append(tag(text, cls));
     if (report?.retry_destination?.reason) status.append(node("div", reasonText(report.retry_destination.reason), "path"));
     if (report?.next_retry_at) status.append(node("div", `可重试于 ${date(report.next_retry_at)}`, "path"));
-    row.append(identity, status, ...["ok", "pending", "retry_waiting", "retry_stopped"].map(key => node("td", count(report?.[key]))));
+    const values = [["已备份", "ok"], ["待传", "pending"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"]].map(([label, key]) => {
+      const cell = node("td", count(report?.[key])); cell.dataset.label = label; return cell;
+    });
+    row.append(identity, status, ...values);
     return row;
   }));
 }
@@ -221,13 +224,42 @@ async function loadConfig() {
           if (type === "boolean") input.checked = config.settings[section][key]; else input.value = config.settings[section][key] ?? "";
           if (!["boolean", "optional", "date"].includes(type)) input.required = true;
           input.disabled = config.readonly;
-          input.addEventListener("input", () => {state.dirty = true; state.saveError = ''; updateSaveState();});
+          const markDirty = () => {state.dirty = true; state.saveError = ''; updateSaveState();};
+          input.addEventListener("input", markDirty);
+          input.addEventListener("change", markDirty);
         }
         field.append(title, input); if (hint) field.append(node("small", hint)); group.append(field);
       }
       $('settings-fields').append(group);
     }
     const roots = Object.fromEntries(config.sources.map(s => [s.name, s.root]));
+    $('source-filter-section').hidden = false;
+    $('source-filters').replaceChildren(...config.sources.map(source => {
+      const card = node("article", null, "source-filter");
+      const header = node("div", null, "source-filter-header");
+      const title = node("div");
+      title.append(node("strong", source.name), node("div", source.root, "source-filter-root"));
+      const excluded = Array.isArray(source.exclude) ? source.exclude : [];
+      const included = Array.isArray(source.include) ? source.include : [];
+      header.append(title, tag(`${excluded.length} 条排除`, excluded.length ? "wait" : ""));
+      const rules = node("div", null, "source-filter-rules");
+      const includeGroup = node("div", null, "source-filter-group");
+      includeGroup.append(node("span", "包含规则", "source-filter-label"));
+      const includeList = node("div", null, "rule-list");
+      if (included.length) includeList.append(...included.map(pattern => tag(pattern, "blue")));
+      else includeList.append(node("span", "全部文件（未设置 include）", "source-filter-empty"));
+      includeGroup.append(includeList);
+      const excludeGroup = node("div", null, "source-filter-group");
+      excludeGroup.append(node("span", "实际生效的排除规则", "source-filter-label"));
+      const excludeList = node("div", null, "rule-list");
+      if (excluded.length) excludeList.append(...excluded.map(pattern => tag(pattern, "wait")));
+      else excludeList.append(node("span", "无排除规则", "source-filter-empty"));
+      excludeGroup.append(excludeList);
+      rules.append(includeGroup, excludeGroup);
+      card.append(header, rules);
+      return card;
+    }));
+    $('mapping-section').hidden = false;
     $('mappings').replaceChildren(...config.destinations.map(dest => {const item = node("div", null, "mapping"); item.append(node("strong", `${dest.name}（${dest.remote}）`)); for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line")); const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`); if (limits.length) item.append(node("div", limits.join("；"), "mapping-line")); return item;}));
     updateSaveState();
   } catch (error) {notice(error.message); $('settings-loading').textContent = "配置读取失败，请点击重新载入或刷新页面。";}

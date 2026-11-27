@@ -259,6 +259,14 @@ async function loadConfig() {
       card.append(header, rules);
       return card;
     }));
+    const blacklist = Array.isArray(config.blacklist) ? config.blacklist : [];
+    $('blacklist-section').hidden = false;
+    $('blacklist-count').textContent = `${blacklist.length} 条`;
+    $('blacklist').replaceChildren(...(blacklist.length ? blacklist.map(path => {
+      const item = node("div", null, "blacklist-item");
+      item.append(tag("跳过", "bad"), node("code", path, "blacklist-path"));
+      return item;
+    }) : [node("span", "当前没有黑名单文件", "source-filter-empty")]));
     $('mapping-section').hidden = false;
     $('mappings').replaceChildren(...config.destinations.map(dest => {const item = node("div", null, "mapping"); item.append(node("strong", `${dest.name}（${dest.remote}）`)); for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line")); const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`); if (limits.length) item.append(node("div", limits.join("；"), "mapping-line")); return item;}));
     updateSaveState();

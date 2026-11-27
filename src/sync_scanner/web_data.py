@@ -156,6 +156,7 @@ class Dashboard:
         settings = {section: {key: self.config[section][key] for key in keys} for section, keys in EDITABLE.items()}
         return {"version": hashlib.sha256(raw_bytes).hexdigest(), "settings": settings,
                 "sources": self.config["sources"], "destinations": self.config["destinations"],
+                "blacklist": list(self.config["general"].get("blacklist", [])),
                 "readonly": self.readonly, "busy": self.busy()}
 
     def save_config(self, payload):

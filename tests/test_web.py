@@ -255,6 +255,13 @@ os._exit(0)
             self.dashboard.run_detail(link.name)
         self.assertEqual(len(self.dashboard.history()), 1)
 
+    def test_config_view_exposes_blacklist_without_making_it_editable(self):
+        self.raw["general"]["blacklist"] = ["photos/a.mov", "photos/b.zip"]
+        self.path.write_text(json.dumps(self.raw))
+        view = self.dashboard.config_view()
+        self.assertEqual(view["blacklist"], ["photos/a.mov", "photos/b.zip"])
+        self.assertNotIn("blacklist", view["settings"]["general"])
+
     def test_config_save_validates_and_backs_up_without_changing_mapping(self):
         before = self.path.read_bytes()
         payload = self.payload()

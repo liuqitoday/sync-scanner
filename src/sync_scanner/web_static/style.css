@@ -213,6 +213,10 @@ textarea { min-height: 80px; resize: vertical; }
 .rule-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
 .rule-list .tag { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
 .source-filter-empty { color: var(--muted); font-size: 12px; }
+.blacklist-list { display: grid; gap: 8px; margin-top: 4px; }
+.blacklist-item { display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid var(--line); border-left: 3px solid var(--red); border-radius: var(--radius-sm); background: var(--surface); }
+.blacklist-item .tag { flex: 0 0 auto; }
+.blacklist-path { min-width: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; white-space: normal; }
 .mapping-section { padding-top: 2px; }
 .mapping { margin: 11px 0; padding: 15px 18px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); font-size: 12px; overflow-wrap: anywhere; }
 .mapping strong { display: block; margin-bottom: 7px; color: var(--ink); font-size: 13px; }

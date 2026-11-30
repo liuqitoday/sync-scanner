@@ -94,26 +94,24 @@ class Service:
         return result
 
     def _retry_summary(self, dest, limit=20, excluded=()):
-        summary = {"ready": 0, "retry_waiting": 0, "retry_stopped": 0, "retry_files": [], "next_retry_at": None}
         gate = self.retry.destination_state(dest)
-        summary["retry_destination"] = gate
-        due = None
+        summary = {"ready": 0, "retry_waiting": 0, "retry_stopped": 0,
+                   "retry_files": [], "next_retry_at": None, "retry_destination": gate}
         for mapping in dest["maps"]:
             source = self.sources[mapping["source"]]
             sig = fingerprint(self.config, source, dest, mapping)
-            for row in self.db.candidates(source, dest, sig,
-                                          order=self.config["general"].get("upload_order", "path"),
-                                          blacklist=self._blacklist()):
-                state = self.retry.state(row, gate)
-                summary[{"ready": "ready", "waiting": "retry_waiting", "stopped": "retry_stopped"}[state]] += 1
-                if state != "stopped" and (source["name"], row["rel_path"]) not in excluded and (row["retry_failures"] or gate["state"] == "waiting"):
-                    retry_at = max(row["retry_at"], gate["next_retry_at"] or 0)
-                    due = min(due, retry_at) if due is not None else retry_at
-                if (row["retry_failures"] or state != "ready") and len(summary["retry_files"]) < limit:
-                    summary["retry_files"].append({"source": source["name"], "path": row["rel_path"], "state": state,
-                        "attempts": row["retry_failures"], "next_retry_at": max(row["retry_at"], gate["next_retry_at"] or 0),
-                        "reason": gate["reason"] if gate["state"] != "ready" else row["retry_reason"]})
-        summary["next_retry_at"] = due
+            rows = self.db.candidates(source, dest, sig,
+                                      order=self.config["general"].get("upload_order", "path"),
+                                      blacklist=self._blacklist())
+            partial = self.retry.report(rows, gate, source["name"],
+                                        limit=max(0, limit - len(summary["retry_files"])),
+                                        excluded=excluded)
+            for key in ("ready", "retry_waiting", "retry_stopped"):
+                summary[key] += partial[key]
+            summary["retry_files"].extend(partial["retry_files"])
+            if partial["next_retry_at"] is not None:
+                summary["next_retry_at"] = (partial["next_retry_at"] if summary["next_retry_at"] is None
+                                            else min(summary["next_retry_at"], partial["next_retry_at"]))
         return summary
 
     def missing_count(self, destinations):
@@ -703,16 +701,15 @@ class Service:
                 report["ok"] += counts["ok_count"]
                 report["pending"] += counts["total"] - counts["missing"] - counts["ok_count"]
                 report["failed"] += counts["failed"]
-                for row in self.db.pending_retry_rows(source["name"], dest["name"], sig, self._blacklist()):
-                    state = self.retry.state(row, gate)
-                    report[{"ready": "ready", "waiting": "retry_waiting", "stopped": "retry_stopped"}[state]] += 1
-                    due = max(row["retry_at"], gate["next_retry_at"] or 0)
-                    if state != "stopped" and (row["retry_failures"] or gate["state"] == "waiting"):
-                        report["next_retry_at"] = min(report["next_retry_at"], due) if report["next_retry_at"] is not None else due
-                    if (row["retry_failures"] or state != "ready") and len(report["retry_files"]) < 20:
-                        report["retry_files"].append({"source": source["name"], "path": row["rel_path"], "state": state,
-                            "attempts": row["retry_failures"], "next_retry_at": due,
-                            "reason": gate["reason"] if gate["state"] != "ready" else row["retry_reason"]})
+                partial = self.retry.report(
+                    self.db.pending_retry_rows(source["name"], dest["name"], sig, self._blacklist()),
+                    gate, source["name"], limit=max(0, 20 - len(report["retry_files"])))
+                for key in ("ready", "retry_waiting", "retry_stopped"):
+                    report[key] += partial[key]
+                report["retry_files"].extend(partial["retry_files"])
+                if partial["next_retry_at"] is not None:
+                    report["next_retry_at"] = (partial["next_retry_at"] if report["next_retry_at"] is None
+                                               else min(report["next_retry_at"], partial["next_retry_at"]))
                 report["remote_only"] += self.db.remote_only_count(source["name"], dest["name"])
             result["destinations"][dest["name"]] = report
         result["note"] = "status 显示最近一次扫描的账本；实时差异请用 plan"

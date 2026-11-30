@@ -46,6 +46,29 @@ class RetryState:
         return {"state": "stopped" if stopped else ("waiting" if row["next_retry_at"] > self.clock.time() else "ready"),
                 "next_retry_at": row["next_retry_at"], "attempts": row["failures"], "reason": row["reason"]}
 
+    def report(self, rows, gate=None, source_name=None, limit=20, excluded=()):
+        """Classify rows once and build the shared plan/status retry summary."""
+        gate = gate or {"state": "ready", "next_retry_at": None, "reason": None}
+        excluded = set(excluded)
+        summary = {"ready": 0, "retry_waiting": 0, "retry_stopped": 0,
+                   "retry_files": [], "next_retry_at": None, "retry_destination": gate}
+        for row in rows:
+            state = self.state(row, gate)
+            summary[{"ready": "ready", "waiting": "retry_waiting", "stopped": "retry_stopped"}[state]] += 1
+            key = (source_name, row["rel_path"]) if source_name is not None else None
+            due = max(row["retry_at"], gate["next_retry_at"] or 0)
+            if state != "stopped" and key not in excluded and (row["retry_failures"] or gate["state"] == "waiting"):
+                summary["next_retry_at"] = (due if summary["next_retry_at"] is None
+                                            else min(summary["next_retry_at"], due))
+            if (row["retry_failures"] or state != "ready") and len(summary["retry_files"]) < limit:
+                item = {"path": row["rel_path"], "state": state, "attempts": row["retry_failures"],
+                        "next_retry_at": due,
+                        "reason": gate["reason"] if gate["state"] != "ready" else row["retry_reason"]}
+                if source_name is not None:
+                    item["source"] = source_name
+                summary["retry_files"].append(item)
+        return summary
+
     def begin(self, row, did, sig):
         if not self.policy["enabled"]:
             return

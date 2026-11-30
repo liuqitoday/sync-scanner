@@ -127,6 +127,12 @@ class ArchitectureTests(unittest.TestCase):
                         third_party.append("%s:%s (%s)" % (path.name, name, spec.origin))
         self.assertEqual(third_party, [])
 
+    def test_service_and_web_do_not_own_sql(self):
+        for name in ("service.py", "web.py", "web_data.py"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for keyword in ("SELECT ", "INSERT INTO", "UPDATE ", "DELETE FROM"):
+                self.assertNotIn(keyword, text, name)
+
     def test_service_is_a_thin_facade(self):
         path = ROOT / "service.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))

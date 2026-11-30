@@ -73,14 +73,14 @@
 
 | ID | 偏离 | 影响 | 处理 |
 | --- | --- | --- | --- |
-| A-01 | `rclone.py` 与 `web_data.py` 各自计算目的地有效值 | 页面与真实传输可能漂移 | 提取 `limits.py` |
-| A-02 | `scanner.py`、`rclone.py`、`service.py` 各有一份相对路径校验 | 规则易漂移 | 提取 `paths.py` |
-| A-03 | `db.py` 既定义 schema，又定义端点解析和指纹；`retry.py` 从 db 导入指纹 | 存储与身份耦合 | 提取 `identity.py` |
-| A-04 | `rclone.py` 从 `retry.py` 导入错误分类 | 传输依赖重试策略 | 提取 `diagnostics.py` |
+| A-01 | `rclone.py` 与 `web_data.py` 各自计算目的地有效值 | 页面与真实传输可能漂移 | 已处理：`limits.py` |
+| A-02 | `scanner.py`、`rclone.py`、`service.py` 各有一份相对路径校验 | 规则易漂移 | 已处理：`paths.py` |
+| A-03 | `db.py` 既定义 schema，又定义端点解析和指纹；`retry.py` 从 db 导入指纹 | 存储与身份耦合 | 已处理：`identity.py` / `schema.py` |
+| A-04 | `rclone.py` 从 `retry.py` 导入错误分类 | 传输依赖重试策略 | 已处理：`diagnostics.py` |
 | A-05 | `service.py` 773 行，plan/adopt/run/verify/status 混在一起 | 改动局部性差 | 已拆为 workflow 模块（ADR-0003） |
-| A-06 | `web_data.py` 重复配置解码、有效值和部分 SQL/状态逻辑 | 页面与 CLI 漂移 | 提取配置编解码和查询接口 |
-| A-07 | `style.css` 存在两套主题层（旧样式 + Archive 覆盖） | 设计系统不唯一 | 合并为一套 token/规则 |
-| A-08 | `app.js` 字段清单与后端 `EDITABLE` 平行维护 | 配置项漂移 | 后端提供设置 schema |
+| A-06 | `web_data.py` 重复配置解码、有效值和部分 SQL/状态逻辑 | 页面与 CLI 漂移 | 已处理：`decode_config`、`limits`、Manifest 查询；adoption/transfer 事务 SQL 另列 A-14 |
+| A-07 | `style.css` 存在两套主题层（旧样式 + Archive 覆盖） | 设计系统不唯一 | 已处理（ADR-0004/0005） |
+| A-08 | `app.js` 字段清单与后端 `EDITABLE` 平行维护 | 配置项漂移 | 待产品确认 P-01；当前有契约测试守门 |
 
 ## 治理循环
 

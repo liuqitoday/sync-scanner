@@ -243,17 +243,7 @@ def execute(args, started):
             if command == "init":
                 result = {"exit_code": 0}
             elif command == "scan":
-                recovered = service.recover()
-                stats = db.observe(config["sources"])
-                result = {"sources": stats, "recovered": recovered,
-                          "exit_code": 1 if any(s["errors"] for s in stats.values()) else 0,
-                          "warnings": [w for s in stats.values() for w in s["warnings"]]}
-                result.update(db.scan_changes())
-                result["missing_count"] = service.missing_count(dests)
-                db.persist_observation(config["sources"])
-                result["change_guard"] = service.change_guard.evaluate(stats)
-                if result["change_guard"]["blocked"]:
-                    result["exit_code"] = 5
+                result = service.scan(dests)
             elif command == "parity":
                 result = service.parity(dests, args.sample)
             elif command == "adopt":
@@ -264,8 +254,7 @@ def execute(args, started):
             elif command == "approve-changes":
                 result = service.approve_changes(args.token)
             elif command == "retry-reset":
-                service.recover()
-                result = service.retry.reset(dests)
+                result = service.retry_reset(dests)
             else:
                 result = service.verify(dests, args.sample, args.download)
             if lock.recovered:

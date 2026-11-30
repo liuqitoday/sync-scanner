@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = {snapshot: null, config: null, tab: "overview", timer: null, fetching: false, dirty: false, authenticated: false, saveError: "", busy: false, saving: false, dialogReturnFocus: null};
+const state = {snapshot: null, config: null, tab: "overview", timer: null, fetching: false, dirty: false, authenticated: false, saveError: "", busy: false, saving: false, refreshSeconds: 15, dialogReturnFocus: null};
 const count = (value) => value == null ? "—" : Number(value).toLocaleString("zh-CN");
 const date = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "—";
 const bytes = (value) => {if (value == null) return "—"; let n = Number(value), i = 0; const units = ["B", "KiB", "MiB", "GiB", "TiB"]; while (n >= 1024 && i < 4) {n /= 1024; i++;} return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;};
@@ -11,7 +11,7 @@ const resultNames = {ok: "已完成", failed: "有未完成项", paused: "异常
 const reasonText = value => {const reasons = {"HTTP 401": "认证失败", "HTTP 403": "访问被拒绝", "HTTP 413": "文件超过服务限制", "HTTP 429": "网盘限制请求频率", "HTTP 507": "网盘存储空间不足", "HTTP 503": "服务暂时不可用", "HTTP 504": "网关超时"}; return reasons[value] ? `${reasons[value]}（${value}）` : value;};
 function notice(text) {$('message').hidden = !text; $('message').textContent = text || ""; $('message').setAttribute("aria-live", text ? "polite" : "off");}
 function focusLogin() {window.setTimeout(() => $('token')?.focus({preventScroll: true}), 0);}
-function signedOut() {state.authenticated = false; state.config = null; state.dirty = false; clearTimeout(state.timer); if ($('run-dialog').open) $('run-dialog').close(); $('app').hidden = true; $('login').hidden = false; $('token').setAttribute("aria-invalid", "false"); focusLogin();}
+function signedOut() {state.authenticated = false; state.config = null; state.snapshot = null; state.dirty = false; clearTimeout(state.timer); if ($('run-dialog').open) $('run-dialog').close(); $('app').hidden = true; $('login').hidden = false; $('token').setAttribute("aria-invalid", "false"); focusLogin();}
 async function api(path, data) {
   const options = {credentials: "same-origin", cache: "no-store"};
   if (data !== undefined) Object.assign(options, {method: "POST", headers: {"Content-Type": "application/json", "X-Scanner-Request": "1"}, body: JSON.stringify(data)});
@@ -46,7 +46,8 @@ function renderMetrics(data) {
   const pending = reportValues.reduce((total, report) => total + Number(report.pending || 0), 0);
   const waiting = reportValues.reduce((total, report) => total + Number(report.retry_waiting || 0), 0);
   const stopped = reportValues.reduce((total, report) => total + Number(report.retry_stopped || 0), 0);
-  const ready = reportValues.filter(report => !report.blocked && !report.paused).length;
+  const guardLatched = !!data.ledger?.change_guard?.latched;
+  const ready = reportValues.filter(report => !report.blocked && !report.retry_stopped && !guardLatched).length;
   const last = data.history?.[0];
   $('metric-destinations').textContent = `${destinations.length} 个`;
   $('metric-destinations-note').textContent = data.ledger ? `${ready} 个已就绪` : "等待首次账本统计";
@@ -150,12 +151,12 @@ async function openRun(id) {
   } catch (error) {$('run-detail').replaceChildren(node("p", error.message, "error"));}
   finally {$('run-dialog').setAttribute("aria-busy", "false"); if ($('run-dialog').open) $('close-dialog').focus({preventScroll: true});}
 }
-function schedule() {clearTimeout(state.timer); if (state.authenticated && $('auto-refresh').checked && !document.hidden) state.timer = setTimeout(refresh, 15000);}
+function schedule() {clearTimeout(state.timer); if (state.authenticated && $('auto-refresh').checked && !document.hidden) state.timer = setTimeout(refresh, state.refreshSeconds * 1000);}
 async function refresh() {
   if (state.fetching || !state.authenticated || document.hidden) {schedule(); return;}
   state.fetching = true; $('refresh').disabled = true; $('refresh').setAttribute("aria-busy", "true");
   try {
-    const data = await api('/api/status'); state.snapshot = data; state.busy = data.busy;
+    const data = await api('/api/status'); state.snapshot = data; state.busy = data.busy; state.refreshSeconds = Number(data.refresh_seconds) || 15;
     $('today').textContent = `${data.rotation.date || new Date().toLocaleDateString("sv-SE")} · NAS 备份`;
     renderMetrics(data); renderRotation(data); renderActivity(data); renderDestinations(data); renderHistory();
     if (data.note) notice(data.note);
@@ -331,7 +332,7 @@ $('settings-form').addEventListener('submit', async event => {
   document.querySelectorAll('[data-section]').forEach(input => {const type = input.dataset.valueType; const raw = input.value.trim(); const value = type === 'boolean' ? input.checked : ['integer', 'number'].includes(type) ? (raw === "" ? NaN : Number(raw)) : ['optional', 'date'].includes(type) && !raw ? null : raw; const badNumber = ['integer', 'number'].includes(type) && (!Number.isFinite(value) || !input.checkValidity()); if (badNumber) {input.setAttribute('aria-invalid', 'true'); invalid = true;} else {input.removeAttribute('aria-invalid'); settings[input.dataset.section][input.dataset.key] = value;}});
   if (invalid) {state.saveError = '请填写有效的数字后再保存'; updateSaveState(); notice(state.saveError); const firstInvalid = document.querySelector('[aria-invalid="true"]'); firstInvalid?.focus(); return;}
   state.saving = true; state.saveError = ''; updateSaveState(); let saved = false;
-  try {state.config = await api('/api/config', {version: state.config.version, settings}); state.busy = state.config.busy; state.dirty = false; state.saveError = ''; saved = true; notice('配置已保存，下一次任务生效。上一份配置已保留。');} catch (error) {state.saveError = error.message; notice(error.message);} finally {state.saving = false; updateSaveState(); if (saved && !state.busy) $('settings-state').textContent = '已保存，下一次任务生效';}
+  try {state.config = await api('/api/config', {version: state.config.version, settings}); state.busy = state.config.busy; renderEffectiveConfig(state.config); state.dirty = false; state.saveError = ''; saved = true; notice('配置已保存，下一次任务生效。上一份配置已保留。');} catch (error) {state.saveError = error.message; notice(error.message);} finally {state.saving = false; updateSaveState(); if (saved && !state.busy) $('settings-state').textContent = '已保存，下一次任务生效';}
 });
 window.addEventListener('beforeunload', event => {if (state.dirty) {event.preventDefault(); event.returnValue = '';}});
 window.addEventListener('hashchange', () => {if (state.authenticated && ["overview", "history", "settings"].includes(location.hash.slice(1))) changeTab(location.hash.slice(1));});

@@ -86,7 +86,7 @@ code { padding: 2px 5px; border-radius: 4px; color: var(--blue-deep); background
 .dot { box-shadow: 0 0 0 4px rgba(20,118,92,.1); }
 .sidebar nav { display: grid; gap: 6px; }
 .nav-heading { margin: 0 10px 8px; color: var(--faint); font-size: 11px; font-weight: 650; }
-.nav { display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 12px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; text-align: left; }
+.nav { position: relative; display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 12px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; text-align: left; }
 .nav:hover { border-color: var(--line); background: var(--surface-soft); color: var(--ink); }
 .nav.active { border-color: #d6e2fa; background: var(--blue-soft); color: var(--blue-deep); }
 .nav-icon { display: inline-grid; place-content: center; width: 21px; color: currentColor; font-size: 17px; line-height: 1; }

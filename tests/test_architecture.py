@@ -1,0 +1,146 @@
+"""Machine-enforced module boundaries and import hygiene."""
+
+import ast
+import importlib.util
+import pathlib
+import sys
+import sysconfig
+import unittest
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1] / "src" / "sync_scanner"
+
+# This matrix is the executable version of docs/architecture/README.md.
+# Add a module and its allowed first-party dependencies here in the same change
+# as the new module; the exact match prevents accidental reverse imports.
+EXPECTED = {
+    "__init__": [],
+    "__main__": ["cli"],
+    "adoption": ["cloudsync", "domain", "errors", "identity", "paths", "scanner"],
+    "change_guard": ["config", "errors"],
+    "cli": ["config", "db", "errors", "preflight", "rclone", "rotation", "runtime", "scanner", "service", "web"],
+    "cloudsync": ["errors", "fsutil"],
+    "config": ["errors", "limits", "paths"],
+    "db": ["errors", "identity", "scanner", "schema"],
+    "diagnostics": [],
+    "domain": [],
+    "endpoint_migration": ["config", "db", "errors", "fsutil", "identity", "runtime", "schema"],
+    "errors": [],
+    "fsutil": [],
+    "identity": ["errors"],
+    "limits": [],
+    "maintenance": [],
+    "paths": [],
+    "planning": ["config", "domain", "identity"],
+    "preflight": ["db", "errors", "identity", "rclone", "scanner"],
+    "rclone": ["diagnostics", "errors", "identity", "limits", "paths"],
+    "retry": ["config", "identity"],
+    "rotation": ["errors"],
+    "run_budget": ["config"],
+    "runtime": ["errors"],
+    "scanner": ["config", "errors", "paths"],
+    "schema": [],
+    "service": ["adoption", "change_guard", "domain", "maintenance", "planning", "retry", "status", "transfer", "verification"],
+    "status": ["identity"],
+    "transfer": ["config", "diagnostics", "domain", "errors", "identity", "planning", "rclone", "rotation", "run_budget", "scanner"],
+    "verification": ["domain", "errors", "identity", "scanner"],
+    "web": ["errors", "web_data"],
+    "web_data": ["config", "db", "diagnostics", "errors", "limits", "rotation", "runtime", "service"],
+}
+
+
+def _imports(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    first_party = set()
+    all_names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.level == 1:
+                if node.module:
+                    first_party.add(node.module.split(".")[0])
+                else:
+                    first_party.update(alias.name.split(".")[0] for alias in node.names)
+            elif node.level == 0 and node.module:
+                all_names.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Import):
+            all_names.update(alias.name.split(".")[0] for alias in node.names)
+    return first_party, all_names
+
+
+class ArchitectureTests(unittest.TestCase):
+    def test_dependency_matrix_matches_architecture_map(self):
+        actual = {path.stem: sorted(_imports(path)[0]) for path in ROOT.glob("*.py")}
+        self.assertEqual(actual, {name: sorted(deps) for name, deps in EXPECTED.items()})
+
+    def test_import_graph_is_acyclic(self):
+        graph = {path.stem: _imports(path)[0] for path in ROOT.glob("*.py")}
+        visiting, visited = set(), set()
+
+        def visit(name, trail):
+            if name in visited:
+                return
+            self.assertNotIn(name, visiting, "import cycle: " + " -> ".join(trail + [name]))
+            visiting.add(name)
+            for dep in graph.get(name, ()):
+                visit(dep, trail + [name])
+            visiting.remove(name)
+            visited.add(name)
+
+        for name in graph:
+            visit(name, [])
+
+    def test_no_private_cross_module_imports(self):
+        violations = []
+        for path in ROOT.glob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level == 1:
+                    for alias in node.names:
+                        if alias.name.startswith("_"):
+                            violations.append("%s:%d imports %s" % (path.name, node.lineno, alias.name))
+        self.assertEqual(violations, [])
+
+    def test_only_schema_and_db_contain_table_ddl(self):
+        violations = []
+        for path in ROOT.glob("*.py"):
+            if path.stem in ("schema", "db"):
+                continue
+            if "CREATE TABLE" in path.read_text(encoding="utf-8"):
+                violations.append(path.name)
+        self.assertEqual(violations, [])
+
+    def test_runtime_imports_are_stdlib_or_first_party(self):
+        stdlib = pathlib.Path(sysconfig.get_path("stdlib")).resolve()
+        third_party = []
+        for path in ROOT.glob("*.py"):
+            _, names = _imports(path)
+            for name in names:
+                if name == "sync_scanner":
+                    continue
+                spec = importlib.util.find_spec(name)
+                if spec is None:
+                    third_party.append("%s:%s (not found)" % (path.name, name))
+                elif spec.origin not in (None, "built-in", "frozen"):
+                    try:
+                        pathlib.Path(spec.origin).resolve().relative_to(stdlib)
+                    except ValueError:
+                        third_party.append("%s:%s (%s)" % (path.name, name, spec.origin))
+        self.assertEqual(third_party, [])
+
+    def test_service_is_a_thin_facade(self):
+        path = ROOT / "service.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        service = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Service")
+        methods = [node for node in service.body if isinstance(node, ast.FunctionDef)]
+        public_methods = [node for node in methods if not node.name.startswith("_")]
+        self.assertLessEqual(len(public_methods), 12)
+        self.assertLessEqual(path.read_text(encoding="utf-8").count("\n"), 100)
+        for method in methods:
+            if method.name in ("__init__", "observe"):
+                continue
+            body = method.body
+            self.assertLessEqual(len(body), 2, "%s must delegate to a workflow" % method.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

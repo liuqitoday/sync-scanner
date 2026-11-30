@@ -10,7 +10,7 @@ from .db import Manifest
 from .errors import ScannerError
 from .identity import read_remotes
 from .rclone import Rclone
-from .scanner import _open_root, require_safe_filesystem
+from .scanner import open_source_root, require_safe_filesystem
 
 
 def doctor(config, destinations):
@@ -63,7 +63,7 @@ def doctor(config, destinations):
     check("remotes", remotes)
     for source in config["sources"]:
         def readable(source=source):
-            fd = _open_root(source["root"])
+            fd = open_source_root(source["root"])
             try:
                 with os.scandir(fd) as entries:
                     next(entries, None)

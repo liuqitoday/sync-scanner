@@ -9,6 +9,22 @@ import re
 import tarfile
 
 
+def release_files(root):
+    """Return the explicit source/documentation allowlist shipped to users."""
+    root = Path(root)
+    docs = list((root / "docs").glob("*.md"))
+    docs += list((root / "docs/architecture").glob("*.md"))
+    docs += list((root / "docs/adr").glob("*.md"))
+    return sorted(list((root / "src").rglob("*.py")) + list((root / "tests").glob("*.py"))
+                  + [root / "src/sync_scanner/web_static" / name for name in ("index.html", "style.css", "app.js")]
+                  + docs
+                  + [root / p for p in ("README.md", "REQUIREMENTS.md", "CHANGELOG.md", "LICENSE",
+                                        "pyproject.toml", "config.example.json",
+                                        "scripts/run-daily.sh", "scripts/run-web.sh", "scripts/build-release.py",
+                                        "scripts/migrate-endpoint-fingerprint.py",
+                                        "scripts/reconcile-remote-prefix.py")])
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     version = re.search(r'__version__ = "([0-9.]+)"', (root / "src/sync_scanner/__init__.py").read_text())[1]
@@ -18,13 +34,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     name = "sync-scanner-" + version
     archive = args.output / (name + ".tar.gz")
-    files = sorted(list((root / "src").rglob("*.py")) + list((root / "tests").glob("*.py"))
-                   + [root / "src/sync_scanner/web_static" / name for name in ("index.html", "style.css", "app.js")]
-                   + list((root / "docs").glob("*.md"))
-                   + [root / p for p in ("README.md", "REQUIREMENTS.md", "CHANGELOG.md", "LICENSE",
-                                         "pyproject.toml", "config.example.json",
-                                         "scripts/run-daily.sh", "scripts/run-web.sh", "scripts/build-release.py",
-                                         "scripts/migrate-endpoint-fingerprint.py")])
+    files = release_files(root)
     checksums = []
     # Exclusive creation prevents accidentally replacing a release already used.
     with archive.open("xb") as stream:

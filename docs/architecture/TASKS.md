@@ -13,9 +13,9 @@
 | A-07 | 统一配置 JSON 解码与页面配置 store | 单一配置源 | 低 | todo | 配置保存/并发测试 |
 | A-08 | 后端提供设置 schema，删除 app.js 字段清单重复 | UI 契约唯一 | 中 | todo | API/UI 契约测试 |
 | A-09 | 合并 `style.css` 两套主题层 | 设计系统唯一 | 中 | todo | 截图/可访问性回归 |
-| A-10 | 增加架构 AST 检查、API/静态资源契约测试 | 防回归 | 低 | todo | CI 通过 |
+| A-10 | 增加架构 AST 检查、API/静态资源契约测试 | 防回归 | 低 | done | CI 通过 |
 | A-11 | 统一 Rclone 基础参数构造，消除 `_common`/`copy` 重复 | 参数一致性 | 低 | done | 参数契约测试 |
-| A-12 | 清理文档/构建 allowlist 漂移 | 发布一致性 | 低 | todo | 构建归档检查 |
+| A-12 | 清理文档/构建 allowlist 漂移 | 发布一致性 | 低 | done | 构建归档检查 |
 | A-13 | 提取 `RunBudget` 纯预算对象 | 降低 transfer 分支 | 低 | done | 预算边界测试 + 全量测试 |
 
 ## 待确认（产品/破坏性）

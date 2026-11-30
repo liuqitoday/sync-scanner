@@ -53,7 +53,7 @@ def require_safe_filesystem():
         raise ScannerError("当前 Python 构建缺少安全扫描接口（scandir(fd)、open/stat(dir_fd)、O_NOFOLLOW）；请使用支持这些接口的 Linux/macOS Python 3.8+ 构建，并重新执行 doctor")
 
 
-def _open_root(root):
+def open_source_root(root):
     require_safe_filesystem()
     try:
         return os.open(root, _directory_flags())
@@ -83,7 +83,7 @@ def safe_stat(root, rel_path):
     """
     if not is_safe_relative_path(rel_path):
         raise ScannerError("不安全或不支持的相对路径: {!r}".format(rel_path))
-    root_fd = _open_root(root)
+    root_fd = open_source_root(root)
     parent_fd = None
     try:
         parent, _, basename = rel_path.rpartition("/")
@@ -105,7 +105,7 @@ def safe_open(root, rel_path):
     """Read an ordinary file without following links or waiting on a FIFO."""
     if not is_safe_relative_path(rel_path):
         raise ScannerError("不安全或不支持的相对路径: {!r}".format(rel_path))
-    root_fd = _open_root(root)
+    root_fd = open_source_root(root)
     parent_fd = None
     file_fd = None
     try:
@@ -180,7 +180,7 @@ def scan_source(source, stats):
     """
     started = time.monotonic()
     root = source["root"]
-    root_fd = _open_root(root)
+    root_fd = open_source_root(root)
     excludes = list(DEFAULT_EXCLUDES)
     excludes.extend(pattern for pattern in source.get("exclude", []) if pattern not in excludes)
     includes = source.get("include", [])

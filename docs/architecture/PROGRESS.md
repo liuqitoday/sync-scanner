@@ -32,4 +32,6 @@
 
 | 2026-11-30 | 独立代码复审与收口 | 894cd64 | 初审无阻塞；复审确认 status 时钟、observe 兼容、RunBudget/limits、非有限 JSON、identity 导入和 DDL 契约 | 285 项：271 通过，14 跳过 |
 
+| 2026-11-30 | 合并 `main` 并发布到 NAS | 496e6b3 | fast-forward 合并、origin/main 推送；NAS 新旧源码 hash 一致，web/doctor/status/plan 通过 | 285 项：271 通过，14 跳过 |
+
 > 每个批次完成后更新本表，并记录测试命令、结果和独立复审结论。不要只记录“已重构”。

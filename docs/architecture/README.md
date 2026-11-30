@@ -19,16 +19,16 @@
 ```text
                     cli / __main__
                          |
-                 web / web_data
-                         |
                       service                 （用例编排）
           /       /       |       \       \
-   planning  adoption   transfer  verification  status/queries
+   planning  adoption   transfer  verification  maintenance
           \       \       |       /       /
              domain services
         config / db / rclone / retry / change_guard / rotation / scanner
                          |
               errors / paths / limits / identity / diagnostics
+
+web -> web_data -> status（只读读模型）-> db / change_guard / retry
 ```
 
 `errors`、`paths`、`limits`、`identity`、`diagnostics` 是叶子模块，不得导入同包其他模块。`service` 只能作为编排层，不得成为第二套存储或传输实现。
@@ -40,9 +40,11 @@
 | `errors.py` | 异常类型与退出码 | 无 | 稳定 |
 | `config.py` | 默认值、JSON 解码、结构校验、路径规范化 | 无（不可变输入） | 配置的唯一权威 |
 | `scanner.py` | 目录描述符锚定的本地元数据扫描、路径安全打开 | 无 | 文件系统边界 |
-| `db.py` | SQLite schema、Manifest 连接、账本查询与事务 | 全部账本表 | 需逐步收拢 service 中的直接 SQL |
-| `identity.py`（计划） | rclone 端点解析、映射指纹 | 无 | 从 `db.py`/`retry.py` 提取 |
-| `diagnostics.py`（计划） | rclone 错误分类 | 无 | 从 `retry.py` 提取 |
+| `db.py` | SQLite schema、Manifest 连接、账本查询与事务 | 全部账本表 | service/web 无直接 SQL；adoption/transfer 事务 SQL 为 A-14 |
+| `paths.py` | 相对路径/远端路径安全谓词 | 无 | 配置、扫描、传输共用 |
+| `limits.py` | 目的地覆盖键与实际生效值 | 无 | 页面与 rclone 共用 |
+| `identity.py` | rclone 端点解析、映射指纹 | 无 | 从 `db.py`/`retry.py` 提取 |
+| `diagnostics.py` | rclone 错误分类 | 无 | 从 `retry.py` 提取 |
 | `rclone.py` | rclone 子进程参数、日志/JSON 解析、单次 copy/list/stat/download | 子进程 | 传输边界；不拥有重试状态 |
 | `retry.py` | 持久重试策略、退避计算、目的地冷却 | `retry_file` / `retry_destination` 经 db 访问 | 重试状态唯一权威 |
 | `change_guard.py` | 异常变更基准、暂停、批准令牌 | `guard_*` 经 db 访问 | 保护状态唯一权威 |
@@ -50,7 +52,7 @@
 | `service.py` | 命令级用例门面：plan/parity/adopt/run/verify/status | 无（组装依赖） | 约 75 行；实现委托给工作流模块 |
 | `planning.py` | 只读 plan 与重试摘要 | 无 | 见 `service.plan` |
 | `adoption.py` | parity、remote/assume/cloud-sync 接管 | 临时 inventory 表 | 接管事务集中 |
-| `transfer.py` | recover、批次写入、run 执行 | 工作流临时状态 | 高风险核心，继续拆 RunBudget |
+| `transfer.py` | recover、批次写入、run 执行 | 工作流临时状态 | 高风险核心；预算算术已移至 `run_budget.py` |
 | `verification.py` | 抽样远程校验与下载哈希 | 临时下载文件 | 不含远端写入 |
 | `status.py` | 只读状态投影 | 无 | CLI 与页面共用 |
 | `web_data.py` | 页面只读快照、缓存、配置查看/保存 | 进程内缓存 | 只读；使用 `status.read_status`，不导入 Service |
@@ -60,14 +62,14 @@
 ## 权威数据与规则
 
 - 配置默认值和校验：`config.DEFAULT_*` 与 `validate_config()`。
-- 目的地覆盖键及实际生效值：`limits.py`（计划）；`config` 只负责校验，`rclone` 只消费解析后的值。
-- 源相对路径安全规则：`paths.py`（计划）；扫描、传输、配置黑名单不得各写一份。
+- 目的地覆盖键及实际生效值：`limits.py`；`config` 只负责校验，`rclone` 只消费解析后的值。
+- 源相对路径安全规则：`paths.py`；扫描、传输、配置黑名单不得各写一份。
 - SQLite 表结构：`db.py`；其他模块不得创建表或执行 DDL（Cloud Sync 私有副本除外）。
-- 来源/目的地映射指纹：`identity.py`（计划）；`Manifest` 只存储，不定义算法。
+- 来源/目的地映射指纹：`identity.py`；`Manifest` 只存储，不定义算法。
 - 上传成功证据：`upload` 表；只有确认 `Copied` 且上传后本地元数据未变才写 `ok`。
 - 变化检测基准：`guard_baseline` / `guard_file`；普通 `scan` 不能更新基准。
 - 重试状态：`retry_file` / `retry_destination`；成功、预算截止、本地变化分别有明确清除/保留规则。
-- 页面配置可编辑字段：后端 `web` schema（计划）；前端不得维护第二份字段清单。
+- 页面配置可编辑字段：当前由后端 `web_data.EDITABLE` 与前端 `fields` 双清单维持，`test_web_contracts` 强制一致；服务端 schema 为 A-08/P-01。
 
 ## 当前架构偏离（基线）
 

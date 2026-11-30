@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 工程
+
+- 架构治理：提取 `paths` / `limits` / `identity` / `diagnostics` / `schema` 等单一职责模块，拆分 `Service` 工作流，收拢状态查询到 `Manifest`，并加入 AST 依赖矩阵、页面/发布契约和 CSS token/对比度检查。详见 `docs/architecture/` 与 `docs/adr/`。
+
 ## [0.4.7] - 2026-11-30
 
 ### 新增

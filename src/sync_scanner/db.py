@@ -76,6 +76,16 @@ CREATE INDEX file_present ON file(source_id,present);
 """ + GUARD_SCHEMA + RETRY_SCHEMA + "PRAGMA user_version=3;"
 
 
+def blacklist_clause(column, blacklist):
+    """Return a parameterized exact-path exclusion for a SQL column."""
+    values = tuple(blacklist or ())
+    if not values:
+        return "", ()
+    return " AND " + column + " NOT IN (" + ",".join("?" * len(values)) + ")", values
+
+
+
+
 class Manifest:
     def __init__(self, path, readonly=False, create=False, check_integrity=True, wait_for_readers=0):
         self.path = Path(path).resolve()
@@ -317,12 +327,7 @@ class Manifest:
         the cursor or reappear as a "pending" row in status output.
         """
         sid, did = self.ids(source["name"], dest["name"])
-        blacklist = tuple(blacklist or ())
-        blacklist_sql = ""
-        blacklist_values = ()
-        if blacklist:
-            blacklist_sql = "AND o.rel_path NOT IN (%s)" % ",".join("?" * len(blacklist))
-            blacklist_values = blacklist
+        blacklist_sql, blacklist_values = blacklist_clause("o.rel_path", blacklist)
         retry_columns = "0 AS retry_failures,0 AS retry_at,0 AS retry_stopped,NULL AS retry_reason"
         retry_join = ""
         if self.schema_version >= 3:
@@ -355,6 +360,56 @@ class Manifest:
             AND u.uploaded_at IS NOT NULL AND u.size=o.size AND u.mtime_ns=o.mtime_ns)
           """ + blacklist_sql + " " + cursor + " " + ordering + " LIMIT ?",
                                  (sid, did, sig, source["name"]) + blacklist_values + cursor_values + (limit,))
+
+    def missing_count(self, source_name):
+        """Count locally known files absent from the current complete scan."""
+        return self.conn.execute("""SELECT count(*) FROM file f JOIN source s ON s.id=f.source_id
+          WHERE s.name=? AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.source=s.name AND o.rel_path=f.rel_path)
+          AND NOT EXISTS(SELECT 1 FROM scan_error e WHERE e.source=s.name AND
+            (e.prefix='' OR f.rel_path=e.prefix OR substr(f.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))""",
+                                 (source_name,)).fetchone()[0]
+
+    def upload_counts(self, source_name, dest_name, sig, blacklist=()):
+        """Aggregate the status categories used by the read-only dashboard."""
+        sid, did = self.ids(source_name, dest_name)
+        blacklist_sql, blacklist_values = blacklist_clause("f.rel_path", blacklist)
+        ok_test = ("f.present=1 AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL"
+                   " AND f.size=u.size AND f.mtime_ns=u.mtime_ns")
+        return self.conn.execute(
+            "SELECT COUNT(*) AS total,"
+            " COALESCE(SUM(CASE WHEN f.present=0 THEN 1 ELSE 0 END),0) AS missing,"
+            " COALESCE(SUM(CASE WHEN COALESCE((" + ok_test + "),0)=1 THEN 1 ELSE 0 END),0) AS ok_count,"
+            " COALESCE(SUM(CASE WHEN f.present=1 AND COALESCE((" + ok_test + "),0)=0"
+            " AND u.status='error' THEN 1 ELSE 0 END),0) AS failed"
+            " FROM file f LEFT JOIN upload u ON u.file_id=f.id AND u.dest_id=? AND u.fingerprint=?"
+            " WHERE f.source_id=?" + blacklist_sql, (did, sig, sid) + blacklist_values).fetchone()
+
+    def pending_retry_rows(self, source_name, dest_name, sig, blacklist=()):
+        """Rows needed to explain retry state for non-ok files of one mapping."""
+        sid, did = self.ids(source_name, dest_name)
+        blacklist_sql, blacklist_values = blacklist_clause("f.rel_path", blacklist)
+        ok_test = ("f.present=1 AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL"
+                   " AND f.size=u.size AND f.mtime_ns=u.mtime_ns")
+        retry_columns = "0 AS retry_failures,0 AS retry_at,0 AS retry_stopped,NULL AS retry_reason"
+        retry_join = ""
+        if self.schema_version >= 3:
+            retry_columns = "COALESCE(r.failures,0) AS retry_failures,COALESCE(r.next_retry_at,0) AS retry_at,COALESCE(r.stopped,0) AS retry_stopped,r.reason AS retry_reason"
+            retry_join = "LEFT JOIN retry_file r ON r.file_id=f.id AND r.dest_id=u.dest_id AND r.fingerprint=u.fingerprint AND r.size=f.size AND r.mtime_ns=f.mtime_ns"
+        return self.conn.execute("""SELECT f.rel_path,u.status,
+          """ + retry_columns + """ FROM file f LEFT JOIN upload u ON u.file_id=f.id AND u.dest_id=? AND u.fingerprint=?
+          """ + retry_join + " WHERE f.source_id=? AND f.present=1 AND COALESCE((" + ok_test + "),0)=0"
+          + blacklist_sql, (did, sig, sid) + blacklist_values)
+
+    def remote_only_count(self, source_name, dest_name):
+        sid, did = self.ids(source_name, dest_name)
+        return self.conn.execute("SELECT count(*) FROM remote_only WHERE source_id=? AND dest_id=?",
+                                 (sid, did)).fetchone()[0]
+
+    def last_run(self):
+        return self.conn.execute("SELECT * FROM run ORDER BY id DESC LIMIT 1").fetchone()
+
+    def running_batch_logs(self):
+        return [row[0] for row in self.conn.execute("SELECT log_path FROM batch WHERE status='running'")]
 
     def mark_ok(self, file_id, dest_id, sig, size, mtime_ns):
         self.conn.execute("""INSERT INTO upload(file_id,dest_id,fingerprint,size,mtime_ns,uploaded_at,status)

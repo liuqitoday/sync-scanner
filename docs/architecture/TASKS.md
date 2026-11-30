@@ -9,7 +9,7 @@
 | A-03 | 提取 `identity.py`，统一 rclone 端点解析和映射指纹 | 解耦 db/retry | 中 | done | 指纹兼容测试 + 迁移测试 |
 | A-04 | 提取 `diagnostics.py`，解耦 rclone 与 retry | 依赖倒置 | 低 | done | 错误分类测试 |
 | A-05 | 拆分 `service.py` 为 plan/adopt/run/verify/status 工作流 | 局部性/可维护性 | 中高 | todo | 全量工作流测试 |
-| A-06 | 将 service/web 中的统计、抽样、缺失查询收拢到 Manifest | 数据访问边界 | 中 | todo | 状态/计划/网页测试 |
+| A-06 | 将 service/web 中的统计、抽样、缺失查询收拢到 Manifest | 数据访问边界 | 中 | doing | 状态/计划/网页测试 |
 | A-07 | 统一配置 JSON 解码与页面配置 store | 单一配置源 | 低 | todo | 配置保存/并发测试 |
 | A-08 | 后端提供设置 schema，删除 app.js 字段清单重复 | UI 契约唯一 | 中 | todo | API/UI 契约测试 |
 | A-09 | 合并 `style.css` 两套主题层 | 设计系统唯一 | 中 | todo | 截图/可访问性回归 |

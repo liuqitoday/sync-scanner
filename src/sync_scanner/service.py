@@ -41,13 +41,6 @@ class Service:
         """Exact source-relative paths that must never enter an upload batch."""
         return tuple(self.config["general"].get("blacklist", ()))
 
-    def _blacklist_sql(self, column):
-        """Return a parameterized SQL suffix for status-count queries."""
-        blacklist = self._blacklist()
-        if not blacklist:
-            return "", ()
-        return " AND " + column + " NOT IN (" + ",".join("?" * len(blacklist)) + ")", blacklist
-
     def observe(self, destinations):
         sources = self.config["sources"] if self.change_guard.active else selected_sources(self.config, destinations)
         return self.db.observe(sources)
@@ -78,12 +71,7 @@ class Service:
                     if len(report["files"]) < limit:
                         report["files"].append({"source": source["name"], "path": row["rel_path"],
                                                 "size": row["size"], "reason": row["reason"]})
-                sid, _ = self.db.ids(source["name"], dest["name"])
-                entry["missing"] = self.db.conn.execute("""SELECT count(*) FROM file f WHERE source_id=?
-                  AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.source=? AND o.rel_path=f.rel_path)
-                  AND NOT EXISTS(SELECT 1 FROM scan_error e WHERE e.source=? AND
-                    (e.prefix='' OR f.rel_path=e.prefix OR substr(f.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))""",
-                                                        (sid, source["name"], source["name"])).fetchone()[0]
+                entry["missing"] = self.db.missing_count(source["name"])
                 report["sources"][source["name"]] = entry
                 for field in ("planned", "bytes", "retries", "missing"):
                     report[field] += entry[field]
@@ -99,7 +87,7 @@ class Service:
             result["warnings"].extend(stats_for_source["warnings"])
             if stats_for_source["errors"]:
                 result["exit_code"] = 1
-        result["missing_count"] = self._missing_count(destinations)
+        result["missing_count"] = self.missing_count(destinations)
         result["change_guard"] = self.change_guard.evaluate(stats)
         if result["change_guard"]["blocked"]:
             result["exit_code"] = 5
@@ -128,15 +116,9 @@ class Service:
         summary["next_retry_at"] = due
         return summary
 
-    def _missing_count(self, destinations):
-        total = 0
-        for source in selected_sources(self.config, destinations):
-            total += self.db.conn.execute("""SELECT count(*) FROM file f JOIN source s ON s.id=f.source_id
-                WHERE s.name=? AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.source=s.name AND o.rel_path=f.rel_path)
-                AND NOT EXISTS(SELECT 1 FROM scan_error e WHERE e.source=s.name AND
-                  (e.prefix='' OR f.rel_path=e.prefix OR substr(f.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))""",
-                                         (source["name"],)).fetchone()[0]
-        return total
+    def missing_count(self, destinations):
+        return sum(self.db.missing_count(source["name"])
+                   for source in selected_sources(self.config, destinations))
 
     def _parity_pair(self, source, dest, mapping, sample, from_inventory=False):
         selection = " AND EXISTS(SELECT 1 FROM inventory i WHERE i.rel_path=observed.rel_path AND i.size=observed.size)" if from_inventory else ""
@@ -705,7 +687,7 @@ class Service:
 
     def status(self, destinations):
         result = {"destinations": {}, "exit_code": 0, "change_guard": self.change_guard.status()}
-        last = self.db.conn.execute("SELECT * FROM run ORDER BY id DESC LIMIT 1").fetchone()
+        last = self.db.last_run()
         result["last_run"] = dict(last) if last else None
         for dest in destinations:
             gate = self.retry.destination_state(dest)
@@ -714,39 +696,14 @@ class Service:
                       "retry_destination": gate, "next_retry_at": None}
             for mapping in dest["maps"]:
                 source = self.sources[mapping["source"]]
-                sid, did = self.db.ids(source["name"], dest["name"])
                 sig = fingerprint(self.config, source, dest, mapping)
                 report["blocked"] |= not self.db.gate(self.config, source, dest, mapping)
-                retry_columns = "0 AS retry_failures,0 AS retry_at,0 AS retry_stopped,NULL AS retry_reason"
-                retry_join = ""
-                if self.db.schema_version >= 3:
-                    retry_columns = "COALESCE(r.failures,0) AS retry_failures,COALESCE(r.next_retry_at,0) AS retry_at,COALESCE(r.stopped,0) AS retry_stopped,r.reason AS retry_reason"
-                    retry_join = "LEFT JOIN retry_file r ON r.file_id=f.id AND r.dest_id=u.dest_id AND r.fingerprint=u.fingerprint AND r.size=f.size AND r.mtime_ns=f.mtime_ns"
-                # Aggregate ok/missing/pending in SQL. The per-row Python loop
-                # cost several seconds on a ~150k-file source, which exceeded
-                # the web page's statistics budget and left it permanently
-                # unreadable. Only pending rows need per-row retry bookkeeping.
-                ok_test = ("f.present=1 AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL"
-                           " AND f.size=u.size AND f.mtime_ns=u.mtime_ns")
-                blacklist_sql, blacklist_values = self._blacklist_sql("f.rel_path")
-                counts = self.db.conn.execute(
-                    "SELECT COUNT(*) AS total,"
-                    " COALESCE(SUM(CASE WHEN f.present=0 THEN 1 ELSE 0 END),0) AS missing,"
-                    " COALESCE(SUM(CASE WHEN COALESCE((" + ok_test + "),0)=1 THEN 1 ELSE 0 END),0) AS ok_count,"
-                    " COALESCE(SUM(CASE WHEN f.present=1 AND COALESCE((" + ok_test + "),0)=0"
-                    " AND u.status='error' THEN 1 ELSE 0 END),0) AS failed"
-                    " FROM file f LEFT JOIN upload u ON u.file_id=f.id AND u.dest_id=? AND u.fingerprint=?"
-                    " WHERE f.source_id=?" + blacklist_sql, (did, sig, sid) + blacklist_values).fetchone()
+                counts = self.db.upload_counts(source["name"], dest["name"], sig, self._blacklist())
                 report["missing"] += counts["missing"]
                 report["ok"] += counts["ok_count"]
                 report["pending"] += counts["total"] - counts["missing"] - counts["ok_count"]
                 report["failed"] += counts["failed"]
-                rows = self.db.conn.execute("""SELECT f.rel_path,u.status,
-                  """ + retry_columns + """ FROM file f LEFT JOIN upload u ON u.file_id=f.id AND u.dest_id=? AND u.fingerprint=?
-                  """ + retry_join + " WHERE f.source_id=? AND f.present=1 AND COALESCE((" + ok_test + "),0)=0"
-                  + blacklist_sql,
-                  (did, sig, sid) + blacklist_values)
-                for row in rows:
+                for row in self.db.pending_retry_rows(source["name"], dest["name"], sig, self._blacklist()):
                     state = self.retry.state(row, gate)
                     report[{"ready": "ready", "waiting": "retry_waiting", "stopped": "retry_stopped"}[state]] += 1
                     due = max(row["retry_at"], gate["next_retry_at"] or 0)
@@ -756,7 +713,7 @@ class Service:
                         report["retry_files"].append({"source": source["name"], "path": row["rel_path"], "state": state,
                             "attempts": row["retry_failures"], "next_retry_at": due,
                             "reason": gate["reason"] if gate["state"] != "ready" else row["retry_reason"]})
-                report["remote_only"] += self.db.conn.execute("SELECT count(*) FROM remote_only WHERE source_id=? AND dest_id=?", (sid, did)).fetchone()[0]
+                report["remote_only"] += self.db.remote_only_count(source["name"], dest["name"])
             result["destinations"][dest["name"]] = report
         result["note"] = "status 显示最近一次扫描的账本；实时差异请用 plan"
         return result

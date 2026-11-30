@@ -228,7 +228,7 @@ def execute(args, started):
             # its selected destinations. Other legacy approvals must survive.
             sync_config = dict(config, destinations=dests) if rebind else config
             db.sync_config(sync_config, allow_legacy_rebind=rebind)
-            logs = [row[0] for row in db.conn.execute("SELECT log_path FROM batch WHERE status='running'")]
+            logs = db.running_batch_logs()
             artifacts = RunArtifacts(general["log_dir"], general["log_keep"], logs)
             transport = None
             if command in ("parity", "adopt", "run", "verify"):
@@ -249,7 +249,7 @@ def execute(args, started):
                           "exit_code": 1 if any(s["errors"] for s in stats.values()) else 0,
                           "warnings": [w for s in stats.values() for w in s["warnings"]]}
                 result.update(db.scan_changes())
-                result["missing_count"] = service._missing_count(dests)
+                result["missing_count"] = service.missing_count(dests)
                 db.persist_observation(config["sources"])
                 result["change_guard"] = service.change_guard.evaluate(stats)
                 if result["change_guard"]["blocked"]:

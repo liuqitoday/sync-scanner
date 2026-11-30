@@ -20,6 +20,13 @@ def _read(name):
 
 
 class WebContractTests(unittest.TestCase):
+    def test_design_system_has_one_token_layer(self):
+        css = _read("style.css")
+        self.assertEqual(css.count(":root {"), 1)
+        self.assertRegex(css, r"\.nav \{[^}]*position: relative")
+        self.assertIn("--paper: #f2f0ea", css)
+        self.assertIn('content="#f2f0ea"', _read("index.html"))
+
     def test_javascript_element_ids_exist_in_html(self):
         html = _read("index.html")
         html_ids = set(re.findall(r'\bid="([^"]+)"', html))

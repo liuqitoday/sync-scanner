@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 from .errors import ConfigError
 from .limits import DESTINATION_LIMIT_KEYS
-from .paths import is_safe_relative_path
+from .paths import is_safe_relative_path, is_safe_remote_base
 
 
 DEFAULT_EXCLUDES = ("@eaDir", "#recycle", "@tmp", "@synoconfd", ".stfolder")
@@ -415,8 +415,7 @@ def _validate_destinations(value, source_names):
                 raise ConfigError("同一 destination 中 source 映射重复: {}".format(source_name))
             mapped_sources.add(source_name)
             remote_base = _text(mapping.get("remote_base"), "map.remote_base")
-            parts = remote_base.split("/")
-            if not remote_base.startswith("/") or ".." in parts or "." in parts or "\\" in remote_base or ":" in remote_base or "//" in remote_base:
+            if not is_safe_remote_base(remote_base):
                 raise ConfigError("map.remote_base 必须是以 / 开头且没有 . / .. / 重复分隔符的远端路径")
             remote_base = remote_base.rstrip("/") or "/"
             for previous in remote_bases:

@@ -22,7 +22,7 @@ from .diagnostics import classify_error
 from .errors import ConfigError, ScannerError
 from .identity import read_remotes
 from .limits import effective_limits
-from .paths import is_safe_relative_path
+from .paths import is_safe_relative_path, is_safe_remote_base
 
 
 @dataclass
@@ -67,10 +67,8 @@ def remote_path(destination, mapping, rel_path=None):
     if (not isinstance(remote, str) or not re.fullmatch(r"[\w][\w .-]*", remote)
             or remote.rstrip() != remote):
         raise ConfigError("Invalid rclone remote name")
-    if not isinstance(base, str) or any(c in base for c in "\r\n\x00"):
+    if not is_safe_remote_base(base):
         raise ConfigError("Invalid remote_base")
-    if any(part in (".", "..") for part in base.split("/")):
-        raise ConfigError("remote_base must not contain . or .. segments")
     if rel_path is not None:
         if not is_safe_relative_path(rel_path):
             raise ScannerError("Unsafe or unsupported relative remote path")

@@ -1,8 +1,6 @@
 """Durable manifest and an in-memory scan shared by plan and run."""
 
-import configparser
 import fcntl
-import hashlib
 import json
 import os
 import sqlite3
@@ -11,6 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .errors import ConfigError, LockBusy, ScannerError
+from .identity import fingerprint, read_remotes
 from .scanner import ScanStats, scan_source
 
 
@@ -75,41 +74,6 @@ CREATE TABLE batch_item (
 CREATE INDEX upload_status ON upload(dest_id,status);
 CREATE INDEX file_present ON file(source_id,present);
 """ + GUARD_SCHEMA + RETRY_SCHEMA + "PRAGMA user_version=3;"
-
-
-def _endpoint_definitions(conf):
-    """Read the non-secret fields used by both fingerprint algorithms."""
-    parser = configparser.ConfigParser(interpolation=None)
-    if os.path.exists(conf):
-        try:
-            with open(conf, encoding="utf-8") as stream:
-                parser.read_file(stream)
-        except (OSError, configparser.Error, UnicodeError):
-            raise ConfigError("无法读取 rclone 配置的 remote 定义")
-    return {remote: {key: parser[remote].get(key) for key in ("type", "url", "vendor", "root_folder_id", "user")}
-            for remote in parser.sections()}
-
-
-def fingerprint(config, source, destination, mapping, legacy=False, endpoints=None):
-    """Bind approvals to paths, selection rules, and the configured endpoint.
-
-    ``legacy`` reproduces the 0.4.0 identity for explicit ledger migration;
-    supplying endpoint definitions avoids rereading a checked config file.
-    """
-    endpoint = {}
-    conf = config["general"]["rclone_config"]
-    definitions = _endpoint_definitions(conf) if endpoints is None else endpoints
-    section = definitions.get(destination["remote"])
-    if section is not None:
-        endpoint = {key: section.get(key) for key in ("type", "url", "vendor", "root_folder_id")}
-        # A password rotation keeps the account identity. The old algorithm
-        # cannot establish which account supplied the existing copy evidence.
-        if not legacy and section.get("user"):
-            endpoint["user"] = section.get("user")
-    identity = {"root": source["root"], "include": source.get("include", []),
-                "exclude": source.get("exclude", []), "remote": destination["remote"],
-                "remote_base": mapping["remote_base"], "rclone_config": conf, "endpoint": endpoint}
-    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 class Manifest:
@@ -225,7 +189,7 @@ class Manifest:
             # Check the whole config before changing source/destination rows.
             # A legacy hash omitted the account: neither retaining its approval
             # nor replacing it automatically is a safe account migration.
-            endpoints = _endpoint_definitions(config["general"]["rclone_config"])
+            endpoints = read_remotes(config["general"]["rclone_config"])
             sources = {source["name"]: source for source in config["sources"]}
             signatures = {}
             for dest in config["destinations"]:

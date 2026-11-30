@@ -1,6 +1,5 @@
 """Offline deployment checks. Never creates state, uploads, or lists remotes."""
 
-import configparser
 import os
 from pathlib import Path
 import sqlite3
@@ -9,6 +8,7 @@ import sys
 
 from .db import Manifest
 from .errors import ScannerError
+from .identity import read_remotes
 from .rclone import Rclone
 from .scanner import _open_root, require_safe_filesystem
 
@@ -51,17 +51,12 @@ def doctor(config, destinations):
     check("rclone", rclone)
 
     def remotes():
-        parser = configparser.ConfigParser(interpolation=None)
-        try:
-            with open(config["general"]["rclone_config"], encoding="utf-8") as stream:
-                parser.read_file(stream)
-        except (configparser.Error, UnicodeError):
-            raise ScannerError("无法解析 rclone 配置")
+        definitions = read_remotes(config["general"]["rclone_config"])
         for dest in destinations:
-            remote = dest["remote"]
-            if not parser.has_section(remote) or parser.get(remote, "type", fallback="") != "webdav":
+            section = definitions.get(dest["remote"])
+            if section is None or section.get("type") != "webdav":
                 raise ScannerError("目的地 %s 未找到 type=webdav 的 remote 定义" % dest["name"])
-            if not parser.get(remote, "url", fallback="").startswith(("http://", "https://")):
+            if not (section.get("url") or "").startswith(("http://", "https://")):
                 raise ScannerError("目的地 %s 缺少有效 WebDAV URL" % dest["name"])
         return "%d 个目的地 / %d 个 WebDAV remote 配置完整（未验证网络、凭据有效性及远端目录）" % (len(destinations), len({d["remote"] for d in destinations}))
 

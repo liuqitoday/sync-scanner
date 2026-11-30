@@ -4,17 +4,17 @@
 
 | ID | 任务 | 价值 | 风险 | 状态 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| A-01 | 提取 `limits.py`，统一目的地覆盖键和有效值 | 页面/传输一致 | 低 | todo | 单元测试 + 全量测试 |
-| A-02 | 提取 `paths.py`，统一相对路径校验 | 安全规则唯一 | 低 | todo | 路径边界测试 |
-| A-03 | 提取 `identity.py`，统一 rclone 端点解析和映射指纹 | 解耦 db/retry | 中 | todo | 指纹兼容测试 + 迁移测试 |
-| A-04 | 提取 `diagnostics.py`，解耦 rclone 与 retry | 依赖倒置 | 低 | todo | 错误分类测试 |
+| A-01 | 提取 `limits.py`，统一目的地覆盖键和有效值 | 页面/传输一致 | 低 | done | 单元测试 + 全量测试 |
+| A-02 | 提取 `paths.py`，统一相对路径校验 | 安全规则唯一 | 低 | done | 路径边界测试 |
+| A-03 | 提取 `identity.py`，统一 rclone 端点解析和映射指纹 | 解耦 db/retry | 中 | done | 指纹兼容测试 + 迁移测试 |
+| A-04 | 提取 `diagnostics.py`，解耦 rclone 与 retry | 依赖倒置 | 低 | done | 错误分类测试 |
 | A-05 | 拆分 `service.py` 为 plan/adopt/run/verify/status 工作流 | 局部性/可维护性 | 中高 | todo | 全量工作流测试 |
 | A-06 | 将 service/web 中的统计、抽样、缺失查询收拢到 Manifest | 数据访问边界 | 中 | todo | 状态/计划/网页测试 |
 | A-07 | 统一配置 JSON 解码与页面配置 store | 单一配置源 | 低 | todo | 配置保存/并发测试 |
 | A-08 | 后端提供设置 schema，删除 app.js 字段清单重复 | UI 契约唯一 | 中 | todo | API/UI 契约测试 |
 | A-09 | 合并 `style.css` 两套主题层 | 设计系统唯一 | 中 | todo | 截图/可访问性回归 |
 | A-10 | 增加架构 AST 检查、API/静态资源契约测试 | 防回归 | 低 | todo | CI 通过 |
-| A-11 | 统一 Rclone 基础参数构造，消除 `_common`/`copy` 重复 | 参数一致性 | 低 | todo | 参数契约测试 |
+| A-11 | 统一 Rclone 基础参数构造，消除 `_common`/`copy` 重复 | 参数一致性 | 低 | done | 参数契约测试 |
 | A-12 | 清理文档/构建 allowlist 漂移 | 发布一致性 | 低 | todo | 构建归档检查 |
 
 ## 待确认（产品/破坏性）

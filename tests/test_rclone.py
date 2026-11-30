@@ -16,6 +16,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 from urllib.parse import urlsplit
 
+from sync_scanner.config import DEFAULT_GENERAL
 from sync_scanner.errors import ConfigError, ScannerError
 from sync_scanner.rclone import Rclone, _iter_json_array, read_failures, read_log, remote_path
 
@@ -29,7 +30,7 @@ class RcloneUnitTests(unittest.TestCase):
         self.config_file.write_text("[test]\ntype = webdav\nurl = http://localhost:8000/dav\n")
         self.config_file.chmod(0o600)
         self.config = {
-            "general": {"rclone": "/bin/echo", "rclone_config": str(self.config_file)},
+            "general": dict(DEFAULT_GENERAL, rclone="/bin/echo", rclone_config=str(self.config_file)),
             "destinations": [{"name": "test", "remote": "test"}],
         }
         self.destination = self.config["destinations"][0]
@@ -205,11 +206,11 @@ class RcloneWebDAVTests(unittest.TestCase):
         self.config_file.write_text("[test]\ntype = webdav\nvendor = other\nurl = %s\n" % endpoint)
         self.config_file.chmod(0o600)
         self.config = {
-            "general": {
+            "general": dict(DEFAULT_GENERAL, **{
                 "rclone": RCLONE_BINARY, "rclone_config": str(self.config_file),
                 "tpslimit": 0, "retries": 1, "low_level_retries": 1,
                 "bwlimit": "100M", "timeout": "5s", "contimeout": "2s",
-            },
+            }),
             "destinations": [{"name": "test", "remote": "test"}],
         }
         self.destination = self.config["destinations"][0]

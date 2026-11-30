@@ -8,6 +8,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from .errors import ConfigError
+from .limits import DESTINATION_LIMIT_KEYS
+from .paths import is_safe_relative_path
 
 
 DEFAULT_EXCLUDES = ("@eaDir", "#recycle", "@tmp", "@synoconfd", ".stfolder")
@@ -176,8 +178,7 @@ def _relative_paths(value, label):
     result = []
     for item in value:
         path = _text(item, label)
-        if (path.startswith("/") or path.endswith("/") or "\\" in path
-                or any(part in ("", ".", "..") for part in path.split("/"))):
+        if "\\" in path or not is_safe_relative_path(path):
             raise ConfigError("{} 只能包含精确的源相对文件路径: {}".format(label, path))
         if path not in result:
             result.append(path)
@@ -285,13 +286,25 @@ def _no_duplicate_keys(pairs):
     return result
 
 
+def decode_config(raw_bytes):
+    """Decode strict UTF-8 JSON, rejecting duplicate keys and non-finite numbers."""
+    try:
+        return json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise ConfigError("配置不是有效 JSON: {}".format(exc))
+
+
 def load_config(path):
     """Read, validate and normalize a config without probing remote services."""
     config_path = os.path.abspath(os.path.expanduser(os.fspath(path)))
     try:
-        with open(config_path, "r", encoding="utf-8") as handle:
-            config = json.load(handle, object_pairs_hook=_no_duplicate_keys)
-    except (OSError, UnicodeError, ValueError, RecursionError) as exc:
+        with open(config_path, "rb") as handle:
+            raw_bytes = handle.read()
+    except OSError as exc:
+        raise ConfigError("无法读取有效 JSON 配置 {}: {}".format(config_path, exc))
+    try:
+        config = decode_config(raw_bytes)
+    except ConfigError as exc:
         raise ConfigError("无法读取有效 JSON 配置 {}: {}".format(config_path, exc))
     return validate_config(config, config_path)
 
@@ -373,7 +386,7 @@ def validate_config(config, config_path):
     remote_targets = {}
     for destination_value in destination_values:
         dest = dict(_object(destination_value, "destination"))
-        _keys(dest, ("name", "remote", "maps", "bwlimit", "max_transfer", "max_duration", "timeout", "contimeout"), "destination")
+        _keys(dest, ("name", "remote", "maps") + DESTINATION_LIMIT_KEYS, "destination")
         name = _name(dest.get("name"), "destination.name")
         if name in destination_names:
             raise ConfigError("destination.name 重复: {}".format(name))

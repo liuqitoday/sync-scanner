@@ -5,7 +5,6 @@ an explicit files-from list and forces those files to be transferred: deciding
 whether a local file changed is the manifest's job, not WebDAV's mtime.
 """
 
-import configparser
 import json
 import math
 import os
@@ -19,8 +18,11 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterator, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
+from .diagnostics import classify_error
 from .errors import ConfigError, ScannerError
-from .retry import classify_error
+from .identity import read_remotes
+from .limits import effective_limits
+from .paths import is_safe_relative_path
 
 
 @dataclass
@@ -48,7 +50,7 @@ def read_failures(path):
                     continue
                 diagnostic = classify_error(record.get("msg", ""))
                 path = record.get("object")
-                if _valid_rel_path(path):
+                if is_safe_relative_path(path):
                     failures[path] = diagnostic
                 if diagnostic["scope"] == "destination":
                     if shared is None or diagnostic["kind"] == "permanent":
@@ -56,20 +58,6 @@ def read_failures(path):
     except FileNotFoundError:
         pass
     return failures, shared
-
-
-def _valid_rel_path(value):
-    if not isinstance(value, str) or not value or value.startswith("/"):
-        return False
-    if any(part in ("", ".", "..") for part in value.split("/")):
-        return False
-    if "\n" in value or "\r" in value or "\x00" in value:
-        return False
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 def remote_path(destination, mapping, rel_path=None):
@@ -84,7 +72,7 @@ def remote_path(destination, mapping, rel_path=None):
     if any(part in (".", "..") for part in base.split("/")):
         raise ConfigError("remote_base must not contain . or .. segments")
     if rel_path is not None:
-        if not _valid_rel_path(rel_path):
+        if not is_safe_relative_path(rel_path):
             raise ScannerError("Unsafe or unsupported relative remote path")
         base = base.rstrip("/") + "/" + rel_path
     return remote + ":" + base
@@ -118,21 +106,13 @@ def read_log(path):
             obj = record.get("object")
             if (record.get("level") == "info" and isinstance(message, str)
                     and re.match(r"^(Copied|Moved)(?:\s|$)", message)
-                    and _valid_rel_path(obj)):
+                    and is_safe_relative_path(obj)):
                 copied.add(obj)
             stats = record.get("stats")
             count = stats.get("bytes") if isinstance(stats, dict) else None
             if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
                 transferred = max(transferred or 0, count)
     return copied, transferred
-
-
-def parse_log(path, returncode=0):
-    """Convenience form used by recovery and tests."""
-    copied, transferred = read_log(path)
-    return TransferResult(returncode, transferred, copied,
-                          returncode in (8, 10),
-                          None if returncode == 0 else "rclone exited with code %d" % returncode)
 
 
 def _iter_json_array(stream):
@@ -225,19 +205,15 @@ class Rclone:
             raise ConfigError("rclone configuration must be a regular file, not a symlink")
         if stat_module.S_IMODE(metadata.st_mode) != 0o600:
             raise ConfigError("rclone configuration permissions must be 600")
-        parser = configparser.ConfigParser(interpolation=None)
-        try:
-            with open(self.config_path, encoding="utf-8") as stream:
-                parser.read_file(stream)
-        except (OSError, UnicodeError, configparser.Error):
-            raise ConfigError("Cannot read the rclone configuration")
+        definitions = read_remotes(self.config_path)
         for destination in self.config["destinations"]:
             remote = destination["remote"]
-            if not parser.has_section(remote):
+            section = definitions.get(remote)
+            if section is None:
                 # A missing remote is a per-destination failure, so it must not
                 # prevent a different destination from completing its work.
                 continue
-            url = parser.get(remote, "url", fallback="")
+            url = section.get("url") or ""
             try:
                 parsed = urlsplit(url)
             except ValueError:
@@ -250,17 +226,21 @@ class Rclone:
                     if base == "/dav" or base.startswith("/dav/"):
                         raise ConfigError("remote_base repeats /dav already present in the rclone URL")
 
-    def _common(self, destination=None):
-        g = self.general
-        timeout = destination.get("timeout", g.get("timeout", "5m")) if destination else g.get("timeout", "5m")
-        contimeout = destination.get("contimeout", g.get("contimeout", "30s")) if destination else g.get("contimeout", "30s")
+    def _common(self, destination=None, log_level="ERROR", retries=None):
+        """Build the flags shared by every rclone operation.
+
+        ``copy`` chooses its own log level and forces one high-level retry, but
+        all option names and precedence rules come from this one builder.
+        """
+        general = self.general
+        limits = effective_limits(general, destination)
         return ["--config", self.config_path, "--ask-password=false",
-                "--use-json-log", "--log-level", "ERROR",
-                "--retries", str(g.get("retries", 1)),
-                "--low-level-retries", str(g.get("low_level_retries", 5)),
-                "--timeout", str(timeout),
-                "--contimeout", str(contimeout),
-                "--tpslimit", str(g.get("tpslimit", 0.5)),
+                "--use-json-log", "--log-level", log_level,
+                "--retries", str(general["retries"] if retries is None else retries),
+                "--low-level-retries", str(general["low_level_retries"]),
+                "--timeout", str(limits["timeout"]),
+                "--contimeout", str(limits["contimeout"]),
+                "--tpslimit", str(general["tpslimit"]),
                 "--tpslimit-burst", "1"]
 
     def _execute(self, arguments, stdout=subprocess.PIPE, timeout=None):
@@ -325,7 +305,7 @@ class Rclone:
                 for item in _iter_json_array(text):
                     path = item.get("Path")
                     size = item.get("Size")
-                    if (not _valid_rel_path(path) or not isinstance(size, int)
+                    if (not is_safe_relative_path(path) or not isinstance(size, int)
                             or isinstance(size, bool) or size < 0):
                         raise ScannerError("rclone returned an invalid remote file entry")
                     if not item.get("IsDir", False):
@@ -374,28 +354,24 @@ class Rclone:
         except OSError:
             raise ScannerError("Cannot create a fresh rclone attempt log")
         g = self.general
+        limits = effective_limits(g, destination)
         arguments = [
             "copy", source["root"], remote_path(destination, mapping),
             "--files-from-raw", files_path, "--no-traverse", "--ignore-times",
-            "--transfers", str(g.get("transfers", 1)),
-            "--checkers", str(g.get("checkers", 2)),
-            "--tpslimit", str(g.get("tpslimit", 0.5)), "--tpslimit-burst", "1",
-            "--bwlimit", destination.get("bwlimit", g.get("bwlimit", "2M")),
-            # High-level retries rerun the entire command and --ignore-times
-            # would upload successful files again. Retry pending paths next run.
-            "--retries", "1",
-            "--low-level-retries", str(g.get("low_level_retries", 5)),
-            "--timeout", str(destination.get("timeout", g.get("timeout", "5m"))),
-            "--contimeout", str(destination.get("contimeout", g.get("contimeout", "30s"))),
+            "--transfers", str(g["transfers"]),
+            "--checkers", str(g["checkers"]),
+            "--bwlimit", limits["bwlimit"],
             "--max-transfer", "%dB" % max_bytes,
             "--max-duration", "%.6fs" % max_seconds,
             # HARD also cuts the current stream, including a changing source.
             # Its accounting counter can include discarded read-ahead bytes;
             # the actual network reader is clipped to the remaining allowance.
-            "--cutoff-mode", "HARD", "--use-json-log", "--log-level", "INFO",
+            "--cutoff-mode", "HARD",
             "--stats", "1s", "--stats-log-level", "INFO", "--log-file", log_path,
-            "--config", self.config_path, "--ask-password=false",
         ]
+        # High-level retries rerun the entire command and --ignore-times would
+        # upload successful files again. Retry pending paths next run.
+        arguments.extend(self._common(destination, log_level="INFO", retries=1))
         # rclone normally enforces the duration itself.  The outer deadline also
         # bounds startup/finalization bugs and terminates the whole process group.
         code, _, _ = self._execute(arguments, stdout=subprocess.DEVNULL,

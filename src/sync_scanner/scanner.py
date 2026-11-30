@@ -10,6 +10,7 @@ from functools import lru_cache
 
 from .config import DEFAULT_EXCLUDES
 from .errors import ScannerError
+from .paths import is_safe_relative_path
 
 
 @dataclass(frozen=True)
@@ -36,20 +37,6 @@ class ScanStats:
     def warn(self, message):
         if len(self.warnings) < 100:
             self.warnings.append(message)
-
-
-def _valid_relative_path(path):
-    if not isinstance(path, str) or not path or path.startswith("/"):
-        return False
-    if any(component in ("", ".", "..") for component in path.split("/")):
-        return False
-    if any(char in path for char in ("\x00", "\n", "\r")):
-        return False
-    try:
-        path.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 def _directory_flags():
@@ -94,7 +81,7 @@ def safe_stat(root, rel_path):
     Directory descriptors anchor lookups even if a parent is concurrently
     renamed. This function does not open or read the file's contents.
     """
-    if not _valid_relative_path(rel_path):
+    if not is_safe_relative_path(rel_path):
         raise ScannerError("不安全或不支持的相对路径: {!r}".format(rel_path))
     root_fd = _open_root(root)
     parent_fd = None
@@ -116,7 +103,7 @@ def safe_stat(root, rel_path):
 @contextmanager
 def safe_open(root, rel_path):
     """Read an ordinary file without following links or waiting on a FIFO."""
-    if not _valid_relative_path(rel_path):
+    if not is_safe_relative_path(rel_path):
         raise ScannerError("不安全或不支持的相对路径: {!r}".format(rel_path))
     root_fd = _open_root(root)
     parent_fd = None
@@ -209,7 +196,7 @@ def scan_source(source, stats):
                     case_names = {}
                     for entry in entries:
                         path = relative + "/" + entry.name if relative else entry.name
-                        if not _valid_relative_path(path):
+                        if not is_safe_relative_path(path):
                             stats.errors += 1
                             stats.skipped += 1
                             # The parent is always UTF-8 safe, whereas an

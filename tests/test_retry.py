@@ -11,7 +11,7 @@ import test_workflows as workflows
 from sync_scanner.config import load_config
 from sync_scanner.db import Manifest, fingerprint
 from sync_scanner.errors import ConfigError
-from sync_scanner.retry import classify_error
+from sync_scanner.diagnostics import classify_error
 from sync_scanner import scanner
 from sync_scanner.service import Service
 

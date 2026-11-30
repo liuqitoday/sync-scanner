@@ -1,7 +1,6 @@
 """Preserve ledger evidence when adding the WebDAV account to fingerprints."""
 
 import argparse
-import configparser
 import fcntl
 import hashlib
 import json
@@ -14,12 +13,12 @@ import time
 from urllib.parse import quote, urlsplit
 
 from .config import load_config, validate_config
-from .db import Manifest, fingerprint
+from .db import Manifest
+from .identity import IDENTITY_KEYS, destination_identity, fingerprint, parse_remotes
 from .errors import ConfigError, LockBusy, ScannerError
 from .runtime import RunLock
 
 
-IDENTITY_KEYS = ("type", "url", "vendor", "root_folder_id", "user")
 REWRITTEN_TABLES = {"source_dest", "upload", "batch", "retry_file", "retry_destination"}
 
 
@@ -45,13 +44,10 @@ def _read_private_input(path):
 
 def _endpoints(path):
     content, signature = _read_private_input(path)
-    parser = configparser.ConfigParser(interpolation=None)
     try:
-        parser.read_string(content.decode("utf-8"))
-    except (configparser.Error, UnicodeError) as exc:
+        return parse_remotes(content.decode("utf-8")), signature
+    except ConfigError as exc:
         raise ConfigError("无法解析迁移所需的 rclone 配置") from exc
-    return {name: {key: parser[name].get(key) for key in IDENTITY_KEYS}
-            for name in parser.sections()}, signature
 
 
 def _check_inputs(inputs):
@@ -86,10 +82,6 @@ def _config(config_path, db_path):
         config = validate_config(config, config_path)
     _check_inputs({config_path: signature})
     return config_path, config, signature
-
-
-def _destination_identity(signatures):
-    return hashlib.sha256(json.dumps(sorted(signatures)).encode("utf-8")).hexdigest()
 
 
 def _file_count(conn, table, sid, did, signature):
@@ -149,7 +141,7 @@ def analyze(conn, config, endpoints=None):
                          "action": "migrate" if any(counts.values()) else "already"})
         if len(old_sigs) != len(dest["maps"]):
             continue
-        old_dest, new_dest = _destination_identity(old_sigs), _destination_identity(new_sigs)
+        old_dest, new_dest = destination_identity(old_sigs), destination_identity(new_sigs)
         retry = conn.execute("SELECT fingerprint FROM retry_destination WHERE dest_id=?", (did,)).fetchone()
         count = 0
         if retry is not None:

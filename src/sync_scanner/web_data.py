@@ -12,10 +12,11 @@ import sqlite3
 import stat
 import time
 
-from .config import load_config, validate_config, _no_duplicate_keys
+from .config import decode_config, load_config, validate_config
 from .db import Manifest
 from .errors import ConfigError, LockBusy, ScannerError
-from .retry import classify_error
+from .limits import effective_limits, overridden_limits
+from .diagnostics import classify_error
 from .rotation import select_for_command
 from .runtime import RunLock, atomic_write
 from .service import Service
@@ -101,21 +102,15 @@ def lock_busy(path):
         os.close(descriptor)
 
 
-LIMIT_KEYS = ("bwlimit", "max_transfer", "max_duration", "timeout", "contimeout")
-
-
 def effective_config(config):
     """Return the values rclone will actually use after destination overrides."""
     general = config["general"]
     destinations = []
     for dest in config["destinations"]:
-        item = {"name": dest["name"],
-                "overrides": [key for key in LIMIT_KEYS if key in dest]}
-        for key in LIMIT_KEYS:
-            item[key] = dest.get(key, general[key])
+        item = {"name": dest["name"], "overrides": overridden_limits(dest)}
+        item.update(effective_limits(general, dest))
         destinations.append(item)
-    return {"general": {key: general[key] for key in LIMIT_KEYS},
-            "destinations": destinations}
+    return {"general": effective_limits(general), "destinations": destinations}
 
 
 def compact_summary(value):
@@ -161,7 +156,7 @@ class Dashboard:
     def config_view(self):
         raw_bytes = read_file(self.config_path, 128 * 1024)
         try:
-            raw = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+            raw = decode_config(raw_bytes)
             config = validate_config(raw, self.config_path)
             if config["general"]["log_dir"] != self.config["general"]["log_dir"]:
                 self.history_at = float("-inf")
@@ -205,7 +200,7 @@ class Dashboard:
                 raw_bytes = read_file(self.config_path, 128 * 1024)
                 if payload["version"] != hashlib.sha256(raw_bytes).hexdigest():
                     raise WebError("配置已被其他操作更新，请重新载入后修改", 409)
-                raw = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+                raw = decode_config(raw_bytes)
                 for section, values in settings.items():
                     raw.setdefault(section, {}).update(values)
                 try:

@@ -5,21 +5,16 @@ import os
 import time
 
 from . import cloudsync
-from .config import parse_duration, parse_size
 from .change_guard import ChangeGuard
-from .db import fingerprint
+from .config import parse_duration, parse_size
+from .identity import fingerprint
+from .diagnostics import classify_error
 from .errors import ConfigError, ScannerError
+from .paths import is_safe_relative_path
 from .rclone import read_log
-from .retry import RetryState, classify_error
+from .retry import RetryState
 from .rotation import remaining_day
 from .scanner import safe_open, safe_stat
-
-
-def selected_destinations(config, name=None):
-    result = [d for d in config["destinations"] if name is None or d["name"] == name]
-    if not result:
-        raise ConfigError("未知 destination: %s" % name)
-    return result
 
 
 def selected_sources(config, destinations):
@@ -29,12 +24,6 @@ def selected_sources(config, destinations):
 
 def unchanged(info, row):
     return info.size == row["size"] and info.mtime_ns == row["mtime_ns"] and info.inode == row["inode"]
-
-
-def valid_remote_path(path):
-    return (isinstance(path, str) and path and not path.startswith("/")
-            and all(p not in ("", ".", "..") for p in path.split("/"))
-            and not any(c in path for c in ("\x00", "\r", "\n")))
 
 
 class Service:
@@ -63,8 +52,8 @@ class Service:
         sources = self.config["sources"] if self.change_guard.active else selected_sources(self.config, destinations)
         return self.db.observe(sources)
 
-    def plan(self, destinations, limit=0, observe=True):
-        stats = self.observe(destinations) if observe else {}
+    def plan(self, destinations, limit=0):
+        stats = self.observe(destinations)
         result = {"sources": stats, "destinations": {}, "warnings": [], "exit_code": 0}
         result.update(self.db.scan_changes())
         max_file = self.config["general"].get("max_file_size")
@@ -242,7 +231,7 @@ class Service:
                         with self.db.conn:
                             for item in self.transport.list_files(dest, mapping):
                                 path, size = item.get("Path"), item.get("Size")
-                                if not valid_remote_path(path) or isinstance(size, bool) or not isinstance(size, int) or size < 0 or item.get("IsDir", False):
+                                if not is_safe_relative_path(path) or isinstance(size, bool) or not isinstance(size, int) or size < 0 or item.get("IsDir", False):
                                     raise ScannerError("远端清单含无效路径或尺寸；本次接管未提交", 1)
                                 try:
                                     self.db.conn.execute("INSERT INTO inventory VALUES(?,?)", (path, size))
@@ -272,7 +261,7 @@ class Service:
                             def inventory_rows():
                                 nonlocal skipped
                                 for rel_path, local_mtime, local_size, remote_size in cloudsync.iter_entries(cloudsync_dir, session_id):
-                                    if not valid_remote_path(rel_path):
+                                    if not is_safe_relative_path(rel_path):
                                         raise ScannerError("Cloud Sync 索引含无效路径: {!r}".format(rel_path), 1)
                                     if local_size != remote_size:
                                         # The last Cloud Sync attempt did not finish.

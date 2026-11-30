@@ -3,12 +3,13 @@
 import os
 import time
 
-from .config import parse_duration, parse_size
+from .config import parse_size
 from .diagnostics import classify_error
 from .domain import selected_sources, unchanged
 from .errors import ScannerError
 from .identity import fingerprint
 from .planning import build_plan, retry_summary
+from .run_budget import RunBudget
 from .rclone import read_log
 from .rotation import remaining_day
 from .scanner import safe_stat
@@ -77,9 +78,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
     service.db.persist_observation(selected_sources(service.config, destinations))
     general = service.config["general"]
     upload_order = general.get("upload_order", "path")
-    byte_limit = parse_size(max_transfer if max_transfer is not None else general["max_transfer"])
-    seconds_limit = parse_duration(max_duration if max_duration is not None else general["max_duration"])
-    spent = 0
+    budget = RunBudget(general, max_transfer, max_duration, started, day_deadline, service.clock)
     batch_serial = 0
     budget_hit = False
     had_failure = result["exit_code"] != 0
@@ -89,16 +88,9 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                        "deferred": report["planned"], "errors": [], "budget_exhausted": False, "retry_batches": 0})
     for dest in destinations:
         report = result["destinations"][dest["name"]]
-        dest_spent = 0
-        dest_start = service.clock.monotonic()
-        dest_limit = parse_size(dest["max_transfer"]) if "max_transfer" in dest else byte_limit
-        dest_seconds = parse_duration(dest["max_duration"]) if "max_duration" in dest else seconds_limit
+        budget.start_destination(dest)
         attempted, failed, excluded = set(), set(), set()
         abort_destination = False
-
-        def remaining():
-            current = service.clock.monotonic()
-            return min(seconds_limit - (current - started), dest_seconds - (current - dest_start), day_deadline - current)
 
         while True:
             gate = service.retry.destination_state(dest)
@@ -123,8 +115,8 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                         break
                     last = rows[-1]
                     after = (last["size"], last["rel_path"]) if upload_order == "size_desc" else last["rel_path"]
-                    available = min(byte_limit - spent, dest_limit - dest_spent)
-                    duration = remaining()
+                    available = budget.available()
+                    duration = budget.remaining()
                     if available <= 0 or duration <= 0:
                         budget_hit = report["budget_exhausted"] = True
                         stop_destination = True
@@ -155,7 +147,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                                 report["errors"].append("%s: %s" % (row["rel_path"], exc))
                     if not files:
                         continue
-                    duration = remaining()
+                    duration = budget.remaining()
                     if duration <= 0:
                         budget_hit = report["budget_exhausted"] = True
                         stop_destination = True
@@ -185,8 +177,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                         if actual_bytes is None:
                             actual_bytes = allowance
                             result["warnings"].append("rclone 未报告字节计数，保守扣除本批硬上限额度")
-                        spent += actual_bytes
-                        dest_spent += actual_bytes
+                        budget.charge(actual_bytes)
                         report["bytes"] += actual_bytes
                         if transfer.budget_exhausted:
                             budget_hit = report["budget_exhausted"] = True
@@ -247,8 +238,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                         failed.update((source["name"], row["rel_path"]) for row in files)
                         report["errors"].append(str(exc))
                         # The pre-start reservation bounds retries after recovery.
-                        spent += allowance
-                        dest_spent += allowance
+                        budget.charge(allowance)
                         report["bytes"] += allowance
                         stop_destination = True
                         abort_destination = True
@@ -260,7 +250,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                     or report["budget_exhausted"] or report["blocked"] or retry_at is None):
                 break
             delay = max(0, retry_at - service.clock.time())
-            if delay >= remaining():
+            if delay >= budget.remaining():
                 budget_hit = report["budget_exhausted"] = True
                 break
             service.artifacts.progress("waiting", destination=dest["name"], next_retry_at=retry_at,
@@ -271,7 +261,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
             wait_until = service.clock.monotonic() + delay
             while service.clock.monotonic() < wait_until:
                 service.clock.sleep(min(1, wait_until - service.clock.monotonic()))
-            if remaining() <= 0:
+            if budget.remaining() <= 0:
                 budget_hit = report["budget_exhausted"] = True
                 break
             service.artifacts.progress("scanning", next_retry_at=None)

@@ -262,6 +262,22 @@ os._exit(0)
         self.assertEqual(view["blacklist"], ["photos/a.mov", "photos/b.zip"])
         self.assertNotIn("blacklist", view["settings"]["general"])
 
+    def test_config_view_exposes_effective_values_and_destination_overrides(self):
+        self.raw["general"].update({"bwlimit": "20M", "max_transfer": "2G", "timeout": "30m"})
+        self.raw["destinations"][0]["bwlimit"] = "2M"
+        self.raw["destinations"][0]["timeout"] = "10m"
+        self.path.write_text(json.dumps(self.raw))
+        view = self.dashboard.config_view()
+        self.assertEqual(view["effective"]["general"]["bwlimit"], "20M")
+        self.assertEqual(view["effective"]["general"]["max_transfer"], "2G")
+        self.assertEqual(view["effective"]["general"]["timeout"], "30m")
+        self.assertEqual(view["effective"]["destinations"][0]["bwlimit"], "2M")
+        self.assertEqual(view["effective"]["destinations"][0]["timeout"], "10m")
+        self.assertEqual(view["effective"]["destinations"][0]["overrides"], ["bwlimit", "timeout"])
+        self.assertEqual(view["effective"]["destinations"][1]["bwlimit"], "20M")
+        self.assertEqual(view["effective"]["destinations"][1]["timeout"], "30m")
+        self.assertIn("timeout", view["settings"]["general"])
+
     def test_config_save_validates_and_backs_up_without_changing_mapping(self):
         before = self.path.read_bytes()
         payload = self.payload()

@@ -493,3 +493,20 @@ dialog::backdrop { background: rgba(23, 35, 45, .48); }
   .metric-card-last .metric-value { display: block; margin-right: 0; }
   .metric-card-last .metric-note { display: block; }
 }
+
+/* Effective configuration summary */
+.effective-section { margin: 8px 0 28px; }
+.effective-global { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 4px 0 14px; }
+.effective-global strong { margin-right: 4px; color: var(--ink); font-size: 12px; }
+.effective-pill { padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.effective-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.effective-card { min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: var(--radius-sm); background: var(--surface); }
+.effective-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.effective-head strong { color: var(--ink); font-size: 13px; }
+.effective-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.effective-row span { color: var(--muted); }
+.effective-row code { color: var(--ink-soft); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; overflow-wrap: anywhere; text-align: right; }
+.effective-note { margin: 8px 0 0; color: var(--amber); font-size: 11px; line-height: 1.55; }
+@media (max-width: 760px) {
+  .effective-grid { grid-template-columns: 1fr; }
+}

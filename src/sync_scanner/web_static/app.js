@@ -167,7 +167,7 @@ async function refresh() {
   finally {state.fetching = false; $('refresh').disabled = false; $('refresh').setAttribute("aria-busy", "false"); schedule();}
 }
 const fields = {
-  general: {title: "限速与单次预算", fields: [["bwlimit", "上传限速", "text", "例如 2M、500K"], ["max_transfer", "传输预算", "text", "例如 20G；包含失败重传计数"], ["max_duration", "运行时长", "text", "例如 4h、30m；包含重试等待"], ["tpslimit", "每秒请求数", "number"], ["batch_size", "每批文件数", "integer"], ["max_file_size", "单文件上限", "optional", "留空表示不限制"], ["low_level_retries", "rclone 低层重试", "integer", "启用递增重试时建议设为 1"]]},
+  general: {title: "限速与单次预算", fields: [["bwlimit", "上传限速（全局默认）", "text", "例如 20M；目的地有独立限速时以目的地为准"], ["max_transfer", "传输预算（全局默认）", "text", "例如 2G；包含失败重传计数"], ["max_duration", "运行时长（全局默认）", "text", "例如 4h；包含重试等待"], ["timeout", "HTTP 超时（全局默认）", "text", "例如 30m；目的地有独立超时时以目的地为准"], ["tpslimit", "每秒请求数", "number"], ["batch_size", "每批文件数", "integer"], ["max_file_size", "单文件上限", "optional", "留空表示不限制"], ["low_level_retries", "rclone 低层重试", "integer", "启用递增重试时建议设为 1"]]},
   retry: {title: "失败重试", fields: [["enabled", "启用递增重试", "boolean"], ["max_attempts", "最多尝试次数", "integer", "包含首次尝试"], ["initial_delay", "首次等待", "text"], ["max_delay", "最长基础等待", "text"], ["multiplier", "等待增长倍数", "number"], ["jitter", "随机延时比例", "number", "0.2 表示额外增加最多 20%"], ["wait_in_run", "本次任务内等待", "boolean"]]},
   rotation: {title: "每日轮换", fields: [["enabled", "启用轮换", "boolean"], ["start_date", "首个目的地起始日", "date"], ["utc_offset", "固定 UTC 时差", "text"], ["destinations", "轮换顺序", "order", "上下调整顺序，保存后按起始日期重新计算"]]},
   change_guard: {title: "异常变更保护", fields: [["enabled", "启用异常检查", "boolean"], ["max_affected_files", "修改或消失数上限", "integer"], ["max_affected_ratio", "受影响比例上限", "number", "0.1 表示 10%"], ["min_affected_files", "比例检查最小文件数", "integer"]]}
@@ -268,9 +268,37 @@ async function loadConfig() {
       return item;
     }) : [node("span", "当前没有黑名单文件", "source-filter-empty")]));
     $('mapping-section').hidden = false;
-    $('mappings').replaceChildren(...config.destinations.map(dest => {const item = node("div", null, "mapping"); item.append(node("strong", `${dest.name}（${dest.remote}）`)); for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line")); const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`); if (limits.length) item.append(node("div", limits.join("；"), "mapping-line")); return item;}));
+    $('mappings').replaceChildren(...config.destinations.map(dest => {const item = node("div", null, "mapping"); item.append(node("strong", `${dest.name}（${dest.remote}）`)); for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line")); const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"], ["timeout", "独立 HTTP 超时"], ["contimeout", "独立连接超时"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`); if (limits.length) item.append(node("div", limits.join("；"), "mapping-line")); return item;}));
+    renderEffectiveConfig(config);
     updateSaveState();
   } catch (error) {notice(error.message); $('settings-loading').textContent = "配置读取失败，请点击重新载入或刷新页面。";}
+}
+const effectiveLabels = [["bwlimit", "上传限速"], ["max_transfer", "传输预算"], ["max_duration", "运行时长"], ["timeout", "HTTP 超时"], ["contimeout", "连接超时"]];
+function renderEffectiveConfig(config) {
+  const effective = config.effective;
+  if (!effective) {$('effective-config-section').hidden = true; return;}
+  $('effective-config-section').hidden = false;
+  const labels = Object.fromEntries(effectiveLabels);
+  const global = effective.general || {};
+  const summary = node("div", null, "effective-global");
+  summary.append(node("strong", "全局默认"));
+  for (const [key, label] of effectiveLabels) summary.append(node("span", `${label}：${global[key] ?? "—"}`, "effective-pill"));
+  const grid = node("div", null, "effective-grid");
+  for (const dest of effective.destinations || []) {
+    const card = node("article", null, "effective-card");
+    const head = node("div", null, "effective-head");
+    head.append(node("strong", dest.name));
+    head.append(dest.overrides?.length ? tag("有目的地覆盖", "wait") : tag("继承全局", "ok"));
+    card.append(head);
+    for (const [key, label] of effectiveLabels) {
+      const row = node("div", null, "effective-row");
+      row.append(node("span", label), node("code", dest[key] ?? "—"));
+      card.append(row);
+    }
+    if (dest.overrides?.length) card.append(node("p", `覆盖项：${dest.overrides.map(key => labels[key] || key).join("、")}`, "effective-note"));
+    grid.append(card);
+  }
+  $('effective-config').replaceChildren(summary, grid);
 }
 async function changeTab(tab) {
   state.tab = tab;

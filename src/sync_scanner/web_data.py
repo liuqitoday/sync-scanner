@@ -22,7 +22,7 @@ from .service import Service
 
 
 EDITABLE = {
-    "general": ("bwlimit", "max_transfer", "max_duration", "tpslimit", "batch_size", "max_file_size", "low_level_retries"),
+    "general": ("bwlimit", "max_transfer", "max_duration", "timeout", "tpslimit", "batch_size", "max_file_size", "low_level_retries"),
     "rotation": ("enabled", "start_date", "utc_offset", "destinations"),
     "retry": ("enabled", "max_attempts", "initial_delay", "max_delay", "multiplier", "jitter", "wait_in_run"),
     "change_guard": ("enabled", "max_affected_files", "max_affected_ratio", "min_affected_files"),
@@ -101,6 +101,23 @@ def lock_busy(path):
         os.close(descriptor)
 
 
+LIMIT_KEYS = ("bwlimit", "max_transfer", "max_duration", "timeout", "contimeout")
+
+
+def effective_config(config):
+    """Return the values rclone will actually use after destination overrides."""
+    general = config["general"]
+    destinations = []
+    for dest in config["destinations"]:
+        item = {"name": dest["name"],
+                "overrides": [key for key in LIMIT_KEYS if key in dest]}
+        for key in LIMIT_KEYS:
+            item[key] = dest.get(key, general[key])
+        destinations.append(item)
+    return {"general": {key: general[key] for key in LIMIT_KEYS},
+            "destinations": destinations}
+
+
 def compact_summary(value):
     keys = ("command", "status", "exit_code", "run_id", "started_at", "finished_at", "elapsed", "recovered")
     result = {key: value[key] for key in keys if key in value}
@@ -157,6 +174,7 @@ class Dashboard:
         return {"version": hashlib.sha256(raw_bytes).hexdigest(), "settings": settings,
                 "sources": self.config["sources"], "destinations": self.config["destinations"],
                 "blacklist": list(self.config["general"].get("blacklist", [])),
+                "effective": effective_config(self.config),
                 "readonly": self.readonly, "busy": self.busy()}
 
     def save_config(self, payload):

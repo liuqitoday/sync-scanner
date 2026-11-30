@@ -122,6 +122,11 @@
       <section id="settings" class="tab-panel" aria-labelledby="page-title" hidden>
         <div class="tab-intro"><div><p class="eyebrow">配置项</p><h2>配置</h2><p class="muted">调整下一次任务会使用的限速、重试和轮换规则。</p></div></div>
         <div class="notice info">配置保存后在下一次任务生效。上一份配置保存在原文件名加 <code>.web-backup</code> 的文件中；已有异常暂停和停止重试不会因修改配置而解除。</div>
+        <section id="effective-config-section" class="section effective-section" hidden>
+          <div class="section-title"><div><p class="eyebrow">实际生效</p><h2>当前生效配置</h2></div><span class="tag blue">只读</span></div>
+          <p class="muted small">这里显示 rclone 最终使用的值，已经合并目的地覆盖项。全局默认被覆盖时会标出“有目的地覆盖”。</p>
+          <div id="effective-config"></div>
+        </section>
         <div id="settings-loading" class="loading-state"><span class="spinner" aria-hidden="true"></span>正在读取配置…</div>
         <form id="settings-form" hidden>
           <div id="settings-fields" class="settings-grid"></div>

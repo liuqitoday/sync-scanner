@@ -47,3 +47,28 @@ jobs:
 
       - name: Build release archive
         run: python scripts/build-release.py --output dist
+
+  contracts:
+    name: Architecture, UI and release contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Python syntax
+        run: python -m compileall -q src tests scripts
+
+      - name: Contract suites (stdlib only)
+        env:
+          PYTHONPATH: src
+        run: python -m unittest tests.test_architecture tests.test_web_contracts tests.test_release_contract tests.test_foundations -v
+
+      - name: Shell syntax
+        run: sh -n scripts/*.sh
+
+      - name: Build release archive
+        run: python scripts/build-release.py --output "$RUNNER_TEMP/dist"
+

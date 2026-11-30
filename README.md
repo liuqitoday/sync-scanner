@@ -24,6 +24,10 @@ sync-scanner 用本地 SQLite 账本记录已经上传的文件，调用 rclone 
 
 0.4.4 增加 `general.upload_order`：默认 `path` 保持原有路径顺序；设为 `size_desc` 时优先上传最大的文件，适合大量小文件与少量大文件同时积压的首次迁移。
 
+0.4.5 增加精确路径黑名单和目的地级 `timeout` / `contimeout`；0.4.6 在页面只读展示黑名单；0.4.7 增加“实际生效配置”面板并允许编辑全局 `timeout`。这三个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)。
+
+架构治理的模块地图、任务池、进度记录和 ADR 见 [docs/architecture](docs/architecture/README.md)；这里的依赖方向、状态所有权和防回归检查与运行时行为同样重要。
+
 详细需求见 [REQUIREMENTS.md](REQUIREMENTS.md)，实现取舍和验收清单见 [docs/DESIGN.md](docs/DESIGN.md)，本地测试及性能结果见 [docs/VALIDATION.md](docs/VALIDATION.md)。本仓库提供代码和本地测试；NAS 重启、OpenList / 阿里云真实传输、带宽实测及恢复演练需要在部署环境完成，不能由本地测试代替。
 
 ## 环境与安装
@@ -408,6 +412,8 @@ src/sync_scanner/   CLI、账本（SQLite）、扫描、rclone 适配、接管/�
 tests/              标准库 unittest；14 项需要 RCLONE_TEST_BINARY 的真实集成测试
 scripts/            DSM 调度脚本、发布打包、指纹迁移、远端清单核对
 docs/               部署、状态页面、实现决策、验证记录
+docs/architecture/  模块地图、任务池、治理进度
+docs/adr/           架构决策记录
 config.example.json 示例配置（rotation、change_guard、retry 全部启用）
 ```
 

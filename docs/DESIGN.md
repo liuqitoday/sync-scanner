@@ -1,4 +1,4 @@
-# 实现决策（0.4.3）
+# 实现决策（0.4.7 基线）
 
 本文件补充 REQUIREMENTS.md 中需要统一解释的条目。实现使用 Python 3.8 标准库、SQLite 和 rclone，覆盖本地记账、接管、预演、上传及抽样校验；Cloud Sync 与 Syncthing 保持独立管理。
 

@@ -27,6 +27,23 @@ class WebContractTests(unittest.TestCase):
         self.assertIn("--paper: #f2f0ea", css)
         self.assertIn('content="#f2f0ea"', _read("index.html"))
 
+    def _contrast(self, foreground, background):
+        def luminance(value):
+            channels = [int(value[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+            channels = [channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4 for channel in channels]
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+        high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
+        return (high + 0.05) / (low + 0.05)
+
+    def test_design_tokens_meet_contrast_thresholds(self):
+        css = _read("style.css")
+        tokens = dict(re.findall(r"--([a-z-]+): (#[0-9a-fA-F]{6})", css))
+        pairs = (("muted", "paper"), ("blue", "blue-soft"), ("green", "green-soft"),
+                 ("amber", "amber-soft"), ("red", "red-soft"))
+        for foreground, background in pairs:
+            self.assertGreaterEqual(self._contrast(tokens[foreground], tokens[background]), 4.5,
+                                    "%s on %s" % (foreground, background))
+
     def test_javascript_element_ids_exist_in_html(self):
         html = _read("index.html")
         html_ids = set(re.findall(r'\bid="([^"]+)"', html))

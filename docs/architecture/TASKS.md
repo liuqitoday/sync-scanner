@@ -10,7 +10,8 @@
 | A-04 | 提取 `diagnostics.py`，解耦 rclone 与 retry | 依赖倒置 | 低 | done | 错误分类测试 |
 | A-05 | 拆分 `service.py` 为 plan/adopt/run/verify/status 工作流 | 局部性/可维护性 | 中高 | done | 全量工作流测试 |
 | A-06 | 将 service/web 中的统计、抽样、缺失查询收拢到 Manifest | 数据访问边界 | 中 | done | 状态/计划/网页测试 |
-| A-07 | 统一配置 JSON 解码与页面配置 store | 单一配置源 | 低 | todo | 配置保存/并发测试 |
+| A-07 | 统一配置 JSON 解码与有效值计算 | 单一配置源 | 低 | done | `decode_config`、`limits`、页面契约测试 |
+| A-16 | 提取 Dashboard ConfigStore（配置读取/保存/CAS 独立） | 页面边界 | 中 | todo | 配置保存/并发/回滚测试 |
 | A-08 | 后端提供设置 schema，删除 app.js 字段清单重复 | UI 契约唯一 | 中 | blocked | API/UI 契约测试 |
 | A-09 | 合并 `style.css` 两套主题层 | 设计系统唯一 | 中 | done | 截图/可访问性回归 |
 | A-10 | 增加架构 AST 检查、API/静态资源契约测试 | 防回归 | 低 | done | CI 通过 |

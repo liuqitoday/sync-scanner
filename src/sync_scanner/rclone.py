@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterator, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
+from .config import DEFAULT_GENERAL
 from .diagnostics import classify_error
 from .errors import ConfigError, ScannerError
 from .identity import read_remotes
@@ -181,7 +182,8 @@ def _iter_json_array(stream):
 class Rclone:
     def __init__(self, config, lock_fds=()):
         self.config = config
-        self.general = config["general"]
+        self.general = dict(DEFAULT_GENERAL)
+        self.general.update(config.get("general", {}))
         self.executable = self.general["rclone"]
         self.config_path = self.general["rclone_config"]
         # flock locks survive a killed parent until the actual uploader exits.

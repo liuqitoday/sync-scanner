@@ -16,7 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 from sync_scanner.config import load_config
-from sync_scanner.db import Manifest, fingerprint
+from sync_scanner.db import Manifest
+from sync_scanner.identity import fingerprint
 from sync_scanner.errors import ConfigError, LockBusy, ScannerError
 from sync_scanner.runtime import RunLock
 from sync_scanner.service import Service

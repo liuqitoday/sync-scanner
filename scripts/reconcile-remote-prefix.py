@@ -26,7 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
 
 from sync_scanner.config import load_config
-from sync_scanner.db import Manifest, fingerprint
+from sync_scanner.db import Manifest
+from sync_scanner.identity import fingerprint
 
 
 def parse_args():

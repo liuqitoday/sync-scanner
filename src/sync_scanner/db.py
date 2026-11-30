@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .errors import ConfigError, LockBusy, ScannerError
-from .identity import fingerprint, read_remotes
+from .identity import fingerprint as _fingerprint, read_remotes
 from .scanner import ScanStats, scan_source
 from .schema import GUARD_SCHEMA, RETRY_SCHEMA, SCHEMA
 
@@ -142,13 +142,13 @@ class Manifest:
                 legacy_uploads = {}
                 for mapping in dest["maps"]:
                     source = sources[mapping["source"]]
-                    sig = fingerprint(config, source, dest, mapping, endpoints=endpoints)
+                    sig = _fingerprint(config, source, dest, mapping, endpoints=endpoints)
                     signatures[(source["name"], dest["name"])] = sig
                     old = self.conn.execute("""SELECT sd.fingerprint,sd.source_id FROM source_dest sd
                       JOIN source s ON s.id=sd.source_id JOIN destination d ON d.id=sd.dest_id
                       WHERE s.name=? AND d.name=?""", (source["name"], dest["name"])).fetchone()
                     if not allow_legacy_rebind and old is not None:
-                        legacy = fingerprint(config, source, dest, mapping, legacy=True, endpoints=endpoints)
+                        legacy = _fingerprint(config, source, dest, mapping, legacy=True, endpoints=endpoints)
                         if legacy != sig and old[0] == legacy:
                             raise migration_error("%s/%s" % (dest["name"], source["name"]))
                         if legacy != sig and old[0] == sig:
@@ -195,7 +195,7 @@ class Manifest:
         sid, did = self.ids(source["name"], dest["name"])
         row = self.conn.execute("SELECT * FROM source_dest WHERE source_id=? AND dest_id=?", (sid, did)).fetchone()
         if sig is None:
-            sig = fingerprint(config, source, dest, mapping)
+            sig = _fingerprint(config, source, dest, mapping)
         return bool(row and row["fingerprint"] == sig and row["parity_at"] and row["adopted_at"])
 
     def observe(self, sources, allow_device_change=False):

@@ -16,7 +16,8 @@ from urllib.parse import quote
 
 from sync_scanner import endpoint_migration as migration
 from sync_scanner.config import load_config
-from sync_scanner.db import Manifest, fingerprint
+from sync_scanner.db import Manifest
+from sync_scanner.identity import fingerprint
 from sync_scanner.errors import ScannerError
 from sync_scanner.runtime import RunLock
 

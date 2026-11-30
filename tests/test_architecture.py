@@ -34,7 +34,7 @@ EXPECTED = {
     "paths": [],
     "planning": ["config", "domain", "identity"],
     "preflight": ["db", "errors", "identity", "rclone", "scanner"],
-    "rclone": ["diagnostics", "errors", "identity", "limits", "paths"],
+    "rclone": ["config", "diagnostics", "errors", "identity", "limits", "paths"],
     "retry": ["config", "identity"],
     "rotation": ["errors"],
     "run_budget": ["config", "limits"],

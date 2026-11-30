@@ -14,7 +14,8 @@ from unittest import mock
 
 from sync_scanner.cli import execute, parser
 from sync_scanner.config import load_config
-from sync_scanner.db import Manifest, fingerprint
+from sync_scanner.db import Manifest
+from sync_scanner.identity import fingerprint
 from sync_scanner.errors import ConfigError
 from sync_scanner.preflight import doctor
 from sync_scanner.runtime import RunLock

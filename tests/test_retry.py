@@ -12,7 +12,8 @@ try:
 except ImportError:  # allow `python -m unittest tests.test_retry`
     from tests import test_workflows as workflows
 from sync_scanner.config import load_config
-from sync_scanner.db import Manifest, fingerprint
+from sync_scanner.db import Manifest
+from sync_scanner.identity import fingerprint
 from sync_scanner.errors import ConfigError
 from sync_scanner.diagnostics import classify_error
 from sync_scanner import scanner
@@ -83,6 +84,13 @@ class RetryTests(unittest.TestCase):
         self.clock.wall += 86400
         self.run_upload()
         self.assertEqual(len(times), 4)
+
+    def test_status_uses_the_injected_retry_clock(self):
+        self.enable()
+        self.service.retry.destination_failed(self.destinations[0], {"kind": "transient", "reason": "HTTP 429"})
+        status = self.service.status(self.destinations)
+        self.assertEqual(status["destinations"]["one"]["retry_destination"]["state"], "waiting")
+        self.assertEqual(status["destinations"]["two"]["retry_destination"]["state"], "ready")
 
     def test_partial_success_retries_only_failed_file(self):
         self.enable()

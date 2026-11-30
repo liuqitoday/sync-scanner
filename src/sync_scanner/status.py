@@ -6,9 +6,9 @@ from .identity import fingerprint
 from .retry import RetryState
 
 
-def read_status(config, db, destinations):
-    change_guard = ChangeGuard(config, db)
-    retry = RetryState(config, db)
+def read_status(config, db, destinations, change_guard=None, retry=None):
+    change_guard = change_guard or ChangeGuard(config, db)
+    retry = retry or RetryState(config, db)
     blacklist = configured_blacklist(config)
     sources = {source["name"]: source for source in config["sources"]}
     result = {"destinations": {}, "exit_code": 0, "change_guard": change_guard.status()}

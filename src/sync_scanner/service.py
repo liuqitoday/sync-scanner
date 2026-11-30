@@ -34,8 +34,8 @@ class Service:
         sources = self.config["sources"] if self.change_guard.active else selected_sources(self.config, destinations)
         return self.db.observe(sources)
 
-    def plan(self, destinations, limit=0):
-        return planning.build_plan(self, destinations, limit)
+    def plan(self, destinations, limit=0, observe=True):
+        return planning.build_plan(self, destinations, limit, observe)
 
     def missing_count(self, destinations):
         return planning.missing_count(self, destinations)
@@ -65,4 +65,4 @@ class Service:
         return verification.verify(self, destinations, sample, downloads)
 
     def status(self, destinations):
-        return status_workflow.read_status(self.config, self.db, destinations)
+        return status_workflow.read_status(self.config, self.db, destinations, self.change_guard, self.retry)

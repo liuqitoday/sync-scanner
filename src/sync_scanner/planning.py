@@ -32,8 +32,8 @@ def missing_count(service, destinations):
                for source in selected_sources(service.config, destinations))
 
 
-def build_plan(service, destinations, limit=0):
-    stats = service.observe(destinations)
+def build_plan(service, destinations, limit=0, observe=True):
+    stats = service.observe(destinations) if observe else {}
     result = {"sources": stats, "destinations": {}, "warnings": [], "exit_code": 0}
     result.update(service.db.scan_changes())
     max_file = service.config["general"].get("max_file_size")

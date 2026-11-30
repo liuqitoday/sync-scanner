@@ -16,7 +16,10 @@ from sync_scanner.errors import ConfigError, ScannerError
 from sync_scanner.rotation import select_for_command
 from sync_scanner.runtime import RunArtifacts
 from sync_scanner.service import Service
-from test_workflows import FakeTransport
+try:
+    from test_workflows import FakeTransport
+except ImportError:  # allow `python -m unittest tests.test_rotation_guard`
+    from tests.test_workflows import FakeTransport
 
 
 class RotationTests(unittest.TestCase):

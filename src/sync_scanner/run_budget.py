@@ -1,6 +1,7 @@
 """Pure byte and duration budget arithmetic for one upload run."""
 
 from .config import parse_duration, parse_size
+from .limits import effective_limits
 
 
 class RunBudget:
@@ -10,8 +11,10 @@ class RunBudget:
         self.clock = clock
         self.started = started
         self.day_deadline = day_deadline
-        self.byte_limit = parse_size(max_transfer if max_transfer is not None else general["max_transfer"])
-        self.seconds_limit = parse_duration(max_duration if max_duration is not None else general["max_duration"])
+        self.general = general
+        limits = effective_limits(general)
+        self.byte_limit = parse_size(max_transfer if max_transfer is not None else limits["max_transfer"])
+        self.seconds_limit = parse_duration(max_duration if max_duration is not None else limits["max_duration"])
         self.spent = 0
         self.dest_spent = 0
         self.dest_limit = self.byte_limit
@@ -21,8 +24,9 @@ class RunBudget:
     def start_destination(self, dest):
         self.dest_spent = 0
         self.dest_start = self.clock.monotonic()
-        self.dest_limit = parse_size(dest["max_transfer"]) if "max_transfer" in dest else self.byte_limit
-        self.dest_seconds = parse_duration(dest["max_duration"]) if "max_duration" in dest else self.seconds_limit
+        limits = effective_limits(self.general, dest)
+        self.dest_limit = parse_size(limits["max_transfer"])
+        self.dest_seconds = parse_duration(limits["max_duration"])
 
     def available(self):
         return min(self.byte_limit - self.spent, self.dest_limit - self.dest_spent)

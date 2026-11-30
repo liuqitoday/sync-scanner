@@ -289,9 +289,15 @@ def _no_duplicate_keys(pairs):
 def decode_config(raw_bytes):
     """Decode strict UTF-8 JSON, rejecting duplicate keys and non-finite numbers."""
     try:
-        return json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+        return json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=_no_duplicate_keys,
+                          parse_constant=lambda value: (_ for _ in ()).throw(ValueError()))
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise ConfigError("配置不是有效 JSON: {}".format(exc))
+
+
+def configured_blacklist(config):
+    """Return the exact source-relative paths excluded from upload work."""
+    return tuple(config["general"].get("blacklist", ()))
 
 
 def load_config(path):

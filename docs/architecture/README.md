@@ -40,17 +40,26 @@ web -> web_data -> status（只读读模型）-> db / change_guard / retry
 | `errors.py` | 异常类型与退出码 | 无 | 稳定 |
 | `config.py` | 默认值、JSON 解码、结构校验、路径规范化 | 无（不可变输入） | 配置的唯一权威 |
 | `scanner.py` | 目录描述符锚定的本地元数据扫描、路径安全打开 | 无 | 文件系统边界 |
+| `schema.py` | 持久表 DDL 与表注册表 | schema 字符串 | `db` 负责连接/迁移；adoption 只允许临时 inventory DDL |
+| `fsutil.py` | 文件身份等小型文件系统谓词 | 无 | 仅无状态 helper |
+| `domain.py` | 无副作用共享谓词 | 无 | selected_sources / unchanged |
 | `db.py` | SQLite schema、Manifest 连接、账本查询与事务 | 全部账本表 | service/web 无直接 SQL；adoption/transfer 事务 SQL 为 A-14 |
 | `paths.py` | 相对路径/远端路径安全谓词 | 无 | 配置、扫描、传输共用 |
 | `limits.py` | 目的地覆盖键与实际生效值 | 无 | 页面与 rclone 共用 |
 | `identity.py` | rclone 端点解析、映射指纹 | 无 | 从 `db.py`/`retry.py` 提取 |
 | `diagnostics.py` | rclone 错误分类 | 无 | 从 `retry.py` 提取 |
 | `rclone.py` | rclone 子进程参数、日志/JSON 解析、单次 copy/list/stat/download | 子进程 | 传输边界；不拥有重试状态 |
+| `cloudsync.py` | 只读复制/解析 Cloud Sync 私有索引 | 临时私有副本 | 不写源索引 |
+| `runtime.py` | 运行锁、原子写入、运行目录/活动摘要 | 锁文件与运行目录 | 进程生命周期 |
+| `endpoint_migration.py` | 旧端点指纹一次性迁移工具 | 账本迁移事务 | 冻结；不新增功能 |
+| `preflight.py` | 本地部署预检 | 无 | 不访问远端 |
 | `retry.py` | 持久重试策略、退避计算、目的地冷却 | `retry_file` / `retry_destination` 经 db 访问 | 重试状态唯一权威 |
 | `change_guard.py` | 异常变更基准、暂停、批准令牌 | `guard_*` 经 db 访问 | 保护状态唯一权威 |
 | `rotation.py` | 日历轮换选择与日界 | 无 | 只读配置 |
-| `service.py` | 命令级用例门面：plan/parity/adopt/run/verify/status | 无（组装依赖） | 约 75 行；实现委托给工作流模块 |
+| `service.py` | 命令级用例门面：plan/parity/adopt/run/verify/status | 无（组装依赖） | 约 70 行；实现委托给工作流模块，工作流只接收该门面 |
 | `planning.py` | 只读 plan 与重试摘要 | 无 | 见 `service.plan` |
+| `maintenance.py` | 扫描、批准、重试重置等维护用例 | 无 | 从 CLI 移出 |
+| `run_budget.py` | 全局/目的地字节与时长预算 | 无 | 纯对象，无 I/O |
 | `adoption.py` | parity、remote/assume/cloud-sync 接管 | 临时 inventory 表 | 接管事务集中 |
 | `transfer.py` | recover、批次写入、run 执行 | 工作流临时状态 | 高风险核心；预算算术已移至 `run_budget.py` |
 | `verification.py` | 抽样远程校验与下载哈希 | 临时下载文件 | 不含远端写入 |

@@ -12,7 +12,7 @@
 
 - 保留 `Service` 作为稳定的命令门面，公开方法仍为 `plan`、`parity`、`adopt`、`run`、`verify`、`status`、`recover`、`approve_changes`、`missing_count`。
 - 将只读计划放在 `planning.py`，接管/映射校验放在 `adoption.py`，上传/恢复/批次放在 `transfer.py`，抽样校验放在 `verification.py`，状态读模型放在 `status.py`。`domain.py` 只放无副作用的共享谓词。
-- 工作流模块只依赖 `service` 传入的显式协作对象（config、db、transport、artifacts、retry、change_guard），不导入 `Service`，避免循环依赖。
+- 工作流模块接收 `Service` 门面作为唯一上下文（config、db、transport、artifacts、retry、change_guard 均在其上），不导入 `Service`，避免循环依赖。Service 是刻意保留的 facade；若未来工作流需要独立复用，再把上下文收窄为显式依赖。
 - 删除测试对私有 `Service._begin_batch` 的依赖；测试改用 `transfer.begin_batch`，公开门面不再保留转发方法。
 
 ## 后果

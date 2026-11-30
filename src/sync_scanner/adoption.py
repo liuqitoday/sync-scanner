@@ -11,9 +11,7 @@ from .scanner import safe_stat
 
 
 def parity_pair(service, source, dest, mapping, sample, from_inventory=False):
-    selection = " AND EXISTS(SELECT 1 FROM inventory i WHERE i.rel_path=observed.rel_path AND i.size=observed.size)" if from_inventory else ""
-    rows = service.db.conn.execute("SELECT * FROM observed WHERE source=?" + selection + " ORDER BY random() LIMIT ?",
-                                (source["name"], sample)).fetchall()
+    rows = service.db.observed_sample(source["name"], sample, inventory_only=from_inventory)
     report = {"checked": len(rows), "passed": 0, "failed": 0, "errors": []}
     if not rows:
         report["errors"].append("没有可校验的本地文件，不能证明映射正确")

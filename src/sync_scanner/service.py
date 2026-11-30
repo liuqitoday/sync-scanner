@@ -9,6 +9,7 @@ import time
 
 from . import adoption, maintenance, planning, status as status_workflow, transfer, verification
 from .change_guard import ChangeGuard
+from .config import configured_blacklist
 from .domain import selected_sources
 from .retry import RetryState
 
@@ -27,7 +28,7 @@ class Service:
     @property
     def blacklist(self):
         """Exact source-relative paths that must never enter an upload batch."""
-        return tuple(self.config["general"].get("blacklist", ()))
+        return configured_blacklist(self.config)
 
     def observe(self, destinations):
         sources = self.config["sources"] if self.change_guard.active else selected_sources(self.config, destinations)

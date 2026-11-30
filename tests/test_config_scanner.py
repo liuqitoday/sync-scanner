@@ -65,8 +65,11 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     parse_duration(value)
 
-    def test_duplicate_json_keys_are_rejected(self):
+    def test_duplicate_and_non_finite_json_values_are_rejected(self):
         self.path.write_text('{"general": {}, "general": {}}', encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            load_config(self.path)
+        self.path.write_text('{"general": {"tpslimit": NaN}}', encoding="utf-8")
         with self.assertRaises(ConfigError):
             load_config(self.path)
 

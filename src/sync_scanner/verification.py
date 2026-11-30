@@ -23,11 +23,8 @@ def verify(service, destinations, sample, downloads):
         report = {"checked": 0, "passed": 0, "failed": 0, "downloaded": 0, "errors": []}
         for mapping in dest["maps"]:
             source = service.sources[mapping["source"]]
-            sid, did = service.db.ids(source["name"], dest["name"])
             sig = fingerprint(service.config, source, dest, mapping)
-            rows = service.db.conn.execute("""SELECT f.rel_path,u.size,u.mtime_ns,f.inode FROM upload u JOIN file f ON f.id=u.file_id
-              WHERE f.source_id=? AND f.present=1 AND u.dest_id=? AND u.fingerprint=? AND u.status='ok'
-              ORDER BY random() LIMIT ?""", (sid, did, sig, sample)).fetchall()
+            rows = service.db.verified_upload_sample(source["name"], dest["name"], sig, sample)
             if not rows:
                 report["failed"] += 1
                 report["errors"].append("%s 没有可校验的已上传记录" % source["name"])

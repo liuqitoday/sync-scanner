@@ -11,7 +11,7 @@ import sqlite3
 import stat
 import time
 
-from .config import decode_config, load_config, validate_config
+from .config import configured_blacklist, decode_config, load_config, validate_config
 from .db import Manifest
 from .errors import ConfigError, LockBusy, ScannerError
 from .limits import effective_limits, overridden_limits
@@ -165,7 +165,7 @@ class Dashboard:
         settings = {section: {key: self.config[section][key] for key in keys} for section, keys in EDITABLE.items()}
         return {"version": hashlib.sha256(raw_bytes).hexdigest(), "settings": settings,
                 "sources": self.config["sources"], "destinations": self.config["destinations"],
-                "blacklist": list(self.config["general"].get("blacklist", [])),
+                "blacklist": list(configured_blacklist(self.config)),
                 "effective": effective_config(self.config),
                 "readonly": self.readonly, "busy": self.busy()}
 

@@ -7,7 +7,10 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-import test_workflows as workflows
+try:
+    import test_workflows as workflows
+except ImportError:  # allow `python -m unittest tests.test_retry`
+    from tests import test_workflows as workflows
 from sync_scanner.config import load_config
 from sync_scanner.db import Manifest, fingerprint
 from sync_scanner.errors import ConfigError

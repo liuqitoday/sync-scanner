@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import pathlib
+import re
 import sys
 import sysconfig
 import unittest
@@ -36,12 +37,12 @@ EXPECTED = {
     "rclone": ["diagnostics", "errors", "identity", "limits", "paths"],
     "retry": ["config", "identity"],
     "rotation": ["errors"],
-    "run_budget": ["config"],
+    "run_budget": ["config", "limits"],
     "runtime": ["errors"],
     "scanner": ["config", "errors", "paths"],
     "schema": [],
-    "service": ["adoption", "change_guard", "domain", "maintenance", "planning", "retry", "status", "transfer", "verification"],
-    "status": ["change_guard", "identity", "retry"],
+    "service": ["adoption", "change_guard", "config", "domain", "maintenance", "planning", "retry", "status", "transfer", "verification"],
+    "status": ["change_guard", "config", "identity", "retry"],
     "transfer": ["config", "diagnostics", "domain", "errors", "identity", "planning", "rclone", "rotation", "run_budget", "scanner"],
     "verification": ["domain", "errors", "identity", "scanner"],
     "web": ["errors", "web_data"],
@@ -72,6 +73,12 @@ class ArchitectureTests(unittest.TestCase):
         actual = {path.stem: sorted(_imports(path)[0]) for path in ROOT.glob("*.py")}
         self.assertEqual(actual, {name: sorted(deps) for name, deps in EXPECTED.items()})
 
+    def test_architecture_map_lists_every_module(self):
+        text = (ROOT.parent.parent / "docs/architecture/README.md").read_text(encoding="utf-8")
+        documented = set(re.findall(r"\| `([a-z_]+\.py)` \|", text))
+        actual = {path.name for path in ROOT.glob("*.py")} - {"__init__.py", "__main__.py"}
+        self.assertEqual(sorted(actual - documented), [])
+
     def test_import_graph_is_acyclic(self):
         graph = {path.stem: _imports(path)[0] for path in ROOT.glob("*.py")}
         visiting, visited = set(), set()
@@ -100,7 +107,7 @@ class ArchitectureTests(unittest.TestCase):
                             violations.append("%s:%d imports %s" % (path.name, node.lineno, alias.name))
         self.assertEqual(violations, [])
 
-    def test_only_schema_and_db_contain_table_ddl(self):
+    def test_only_schema_and_db_create_persistent_tables(self):
         violations = []
         for path in ROOT.glob("*.py"):
             if path.stem in ("schema", "db"):
@@ -108,6 +115,17 @@ class ArchitectureTests(unittest.TestCase):
             if "CREATE TABLE" in path.read_text(encoding="utf-8"):
                 violations.append(path.name)
         self.assertEqual(violations, [])
+        for path in ROOT.glob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            if "CREATE TEMP TABLE" in text and path.stem not in ("adoption", "db"):
+                violations.append("temp:" + path.name)
+        self.assertEqual(violations, [])
+
+    def test_workflow_modules_do_not_own_sql(self):
+        for name in ("planning.py", "status.py", "verification.py", "maintenance.py"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for keyword in ("conn.execute", "conn.executemany", "conn.executescript"):
+                self.assertNotIn(keyword, text, name)
 
     def test_runtime_imports_are_stdlib_or_first_party(self):
         stdlib = pathlib.Path(sysconfig.get_path("stdlib")).resolve()
@@ -139,7 +157,9 @@ class ArchitectureTests(unittest.TestCase):
         service = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Service")
         methods = [node for node in service.body if isinstance(node, ast.FunctionDef)]
         public_methods = [node for node in methods if not node.name.startswith("_") and not any(isinstance(d, ast.Name) and d.id == "property" for d in node.decorator_list)]
-        self.assertLessEqual(len(public_methods), 12)
+        self.assertEqual({method.name for method in public_methods},
+                         {"observe", "plan", "missing_count", "parity", "adopt", "recover", "run",
+                          "scan", "retry_reset", "approve_changes", "verify", "status"})
         self.assertLessEqual(path.read_text(encoding="utf-8").count("\n"), 100)
         for method in methods:
             if method.name in ("__init__", "observe"):

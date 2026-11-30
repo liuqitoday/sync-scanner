@@ -306,6 +306,19 @@ class Manifest:
             (e.prefix='' OR f.rel_path=e.prefix OR substr(f.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))""",
                                  (source_name,)).fetchone()[0]
 
+    def observed_sample(self, source_name, limit, inventory_only=False):
+        selection = (" AND EXISTS(SELECT 1 FROM inventory i WHERE i.rel_path=observed.rel_path"
+                     " AND i.size=observed.size)") if inventory_only else ""
+        return self.conn.execute("SELECT * FROM observed WHERE source=?" + selection +
+                                 " ORDER BY random() LIMIT ?", (source_name, limit)).fetchall()
+
+    def verified_upload_sample(self, source_name, dest_name, sig, limit):
+        sid, did = self.ids(source_name, dest_name)
+        return self.conn.execute("""SELECT f.rel_path,u.size,u.mtime_ns,f.inode
+          FROM upload u JOIN file f ON f.id=u.file_id
+          WHERE f.source_id=? AND f.present=1 AND u.dest_id=? AND u.fingerprint=? AND u.status='ok'
+          ORDER BY random() LIMIT ?""", (sid, did, sig, limit)).fetchall()
+
     def upload_counts(self, source_name, dest_name, sig, blacklist=()):
         """Aggregate the status categories used by the read-only dashboard."""
         sid, did = self.ids(source_name, dest_name)

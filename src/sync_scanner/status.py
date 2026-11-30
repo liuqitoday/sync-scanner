@@ -1,6 +1,7 @@
 """Read-only ledger status projection used by CLI and dashboard."""
 
 from .change_guard import ChangeGuard
+from .config import configured_blacklist
 from .identity import fingerprint
 from .retry import RetryState
 
@@ -8,7 +9,7 @@ from .retry import RetryState
 def read_status(config, db, destinations):
     change_guard = ChangeGuard(config, db)
     retry = RetryState(config, db)
-    blacklist = tuple(config["general"].get("blacklist", ()))
+    blacklist = configured_blacklist(config)
     sources = {source["name"]: source for source in config["sources"]}
     result = {"destinations": {}, "exit_code": 0, "change_guard": change_guard.status()}
     last = db.last_run()

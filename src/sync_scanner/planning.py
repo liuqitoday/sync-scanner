@@ -14,7 +14,7 @@ def retry_summary(service, dest, limit=20, excluded=()):
         sig = fingerprint(service.config, source, dest, mapping)
         rows = service.db.candidates(source, dest, sig,
                                      order=service.config["general"].get("upload_order", "path"),
-                                     blacklist=service._blacklist())
+                                     blacklist=service.blacklist)
         partial = service.retry.report(rows, gate, source["name"],
                                        limit=max(0, limit - len(summary["retry_files"])),
                                        excluded=excluded)
@@ -49,7 +49,7 @@ def build_plan(service, destinations, limit=0):
             report["blocked"] = report["blocked"] or not entry["ready"]
             for row in service.db.candidates(source, dest, sig,
                                              order=service.config["general"].get("upload_order", "path"),
-                                             blacklist=service._blacklist()):
+                                             blacklist=service.blacklist):
                 entry["planned"] += 1
                 entry["bytes"] += row["size"]
                 entry["retries"] += int(row["attempts"] > 0)

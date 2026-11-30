@@ -24,7 +24,8 @@ class Service:
         self.clock = clock or time
         self.retry = RetryState(config, manifest, self.clock)
 
-    def _blacklist(self):
+    @property
+    def blacklist(self):
         """Exact source-relative paths that must never enter an upload batch."""
         return tuple(self.config["general"].get("blacklist", ()))
 

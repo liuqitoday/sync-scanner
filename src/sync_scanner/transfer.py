@@ -110,7 +110,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                 after = None
                 while True:
                     rows = list(service.db.candidates(source, dest, sig, after, general["batch_size"],
-                                                   order=upload_order, blacklist=service._blacklist()))
+                                                   order=upload_order, blacklist=service.blacklist))
                     if not rows:
                         break
                     last = rows[-1]

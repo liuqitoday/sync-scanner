@@ -16,13 +16,13 @@ def read_status(service, destinations):
             source = service.sources[mapping["source"]]
             sig = fingerprint(service.config, source, dest, mapping)
             report["blocked"] |= not service.db.gate(service.config, source, dest, mapping, sig)
-            counts = service.db.upload_counts(source["name"], dest["name"], sig, service._blacklist())
+            counts = service.db.upload_counts(source["name"], dest["name"], sig, service.blacklist)
             report["missing"] += counts["missing"]
             report["ok"] += counts["ok_count"]
             report["pending"] += counts["total"] - counts["missing"] - counts["ok_count"]
             report["failed"] += counts["failed"]
             partial = service.retry.report(
-                service.db.pending_retry_rows(source["name"], dest["name"], sig, service._blacklist()),
+                service.db.pending_retry_rows(source["name"], dest["name"], sig, service.blacklist),
                 gate, source["name"], limit=max(0, 20 - len(report["retry_files"])))
             for key in ("ready", "retry_waiting", "retry_stopped"):
                 report[key] += partial[key]

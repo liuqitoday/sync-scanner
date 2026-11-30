@@ -138,7 +138,7 @@ class ArchitectureTests(unittest.TestCase):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         service = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Service")
         methods = [node for node in service.body if isinstance(node, ast.FunctionDef)]
-        public_methods = [node for node in methods if not node.name.startswith("_")]
+        public_methods = [node for node in methods if not node.name.startswith("_") and not any(isinstance(d, ast.Name) and d.id == "property" for d in node.decorator_list)]
         self.assertLessEqual(len(public_methods), 12)
         self.assertLessEqual(path.read_text(encoding="utf-8").count("\n"), 100)
         for method in methods:

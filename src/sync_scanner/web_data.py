@@ -7,7 +7,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import sqlite3
 import stat
 import time
@@ -18,7 +17,7 @@ from .errors import ConfigError, LockBusy, ScannerError
 from .limits import effective_limits, overridden_limits
 from .diagnostics import classify_error
 from .rotation import select_for_command
-from .runtime import RunLock, atomic_write
+from .runtime import RCLONE_LOG_RE, RUN_DIR_RE, RunLock, atomic_write
 from .service import Service
 
 
@@ -28,8 +27,6 @@ EDITABLE = {
     "retry": ("enabled", "max_attempts", "initial_delay", "max_delay", "multiplier", "jitter", "wait_in_run"),
     "change_guard": ("enabled", "max_affected_files", "max_affected_ratio", "min_affected_files"),
 }
-RUN_NAME = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9]+-[A-Za-z0-9_-]+$")
-LOG_NAME = re.compile(r"^[0-9]{6}\.rclone\.jsonl$")
 
 
 class WebError(Exception):
@@ -223,7 +220,7 @@ class Dashboard:
         return self.config_view()
 
     def run_directory(self, name):
-        if not RUN_NAME.fullmatch(name):
+        if not RUN_DIR_RE.fullmatch(name):
             raise WebError("运行记录不存在", 404)
         root = Path(self.config["general"]["log_dir"])
         path = root / name
@@ -244,7 +241,7 @@ class Dashboard:
                     if index >= 2000:
                         break
                     try:
-                        if RUN_NAME.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False):
+                        if RUN_DIR_RE.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False):
                             names.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
                     except FileNotFoundError:
                         continue
@@ -271,8 +268,8 @@ class Dashboard:
         summary = compact_summary(read_json(path / "summary.json"))
         activity = read_json(path / "activity.json")
         log_name = activity.get("log_file", "")
-        if not isinstance(log_name, str) or not LOG_NAME.fullmatch(log_name):
-            log_name = max((p.name for p in path.iterdir() if LOG_NAME.fullmatch(p.name)), default="")
+        if not isinstance(log_name, str) or not RCLONE_LOG_RE.fullmatch(log_name):
+            log_name = max((p.name for p in path.iterdir() if RCLONE_LOG_RE.fullmatch(p.name)), default="")
         events, latest_stats = [], None
         if log_name:
             try:

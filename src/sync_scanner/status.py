@@ -15,7 +15,7 @@ def read_status(service, destinations):
         for mapping in dest["maps"]:
             source = service.sources[mapping["source"]]
             sig = fingerprint(service.config, source, dest, mapping)
-            report["blocked"] |= not service.db.gate(service.config, source, dest, mapping)
+            report["blocked"] |= not service.db.gate(service.config, source, dest, mapping, sig)
             counts = service.db.upload_counts(source["name"], dest["name"], sig, service._blacklist())
             report["missing"] += counts["missing"]
             report["ok"] += counts["ok_count"]

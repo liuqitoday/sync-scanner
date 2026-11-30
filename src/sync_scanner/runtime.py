@@ -3,11 +3,16 @@
 import fcntl
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
 
 from .errors import LockBusy
+
+
+RUN_DIR_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9]+-[A-Za-z0-9_-]+$")
+RCLONE_LOG_RE = re.compile(r"^[0-9]{6}\.rclone\.jsonl$")
 
 
 def atomic_write(path, content):

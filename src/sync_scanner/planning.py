@@ -45,7 +45,7 @@ def build_plan(service, destinations, limit=0):
             source = service.sources[mapping["source"]]
             sig = fingerprint(service.config, source, dest, mapping)
             entry = {"planned": 0, "bytes": 0, "retries": 0,
-                     "ready": service.db.gate(service.config, source, dest, mapping)}
+                     "ready": service.db.gate(service.config, source, dest, mapping, sig)}
             report["blocked"] = report["blocked"] or not entry["ready"]
             for row in service.db.candidates(source, dest, sig,
                                              order=service.config["general"].get("upload_order", "path"),

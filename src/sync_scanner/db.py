@@ -191,10 +191,11 @@ class Manifest:
         d = self.conn.execute("SELECT id FROM destination WHERE name=?", (dest_name,)).fetchone()
         return (s[0] if s else -1, d[0] if d else -1)
 
-    def gate(self, config, source, dest, mapping):
+    def gate(self, config, source, dest, mapping, sig=None):
         sid, did = self.ids(source["name"], dest["name"])
         row = self.conn.execute("SELECT * FROM source_dest WHERE source_id=? AND dest_id=?", (sid, did)).fetchone()
-        sig = fingerprint(config, source, dest, mapping)
+        if sig is None:
+            sig = fingerprint(config, source, dest, mapping)
         return bool(row and row["fingerprint"] == sig and row["parity_at"] and row["adopted_at"])
 
     def observe(self, sources, allow_device_change=False):

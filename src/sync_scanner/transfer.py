@@ -100,7 +100,7 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                     break
                 source = service.sources[mapping["source"]]
                 sig = fingerprint(service.config, source, dest, mapping)
-                if not service.db.gate(service.config, source, dest, mapping):
+                if not service.db.gate(service.config, source, dest, mapping, sig):
                     had_failure = True
                     report["blocked"] = True
                     message = "%s 必须先通过 parity 和 adopt" % source["name"]

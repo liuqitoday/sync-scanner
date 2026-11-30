@@ -175,4 +175,5 @@ class ChangeGuard:
                 "approved": True, "approved_sources": [s["name"] for s in self.config["sources"]]}
 
     def status(self):
-        return {"enabled": self.policy["enabled"], "latched": self.hold() is not None, "hold": self.hold()}
+        hold = self.hold()
+        return {"enabled": self.policy["enabled"], "latched": hold is not None, "hold": hold}

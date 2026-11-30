@@ -64,4 +64,4 @@ class Service:
         return verification.verify(self, destinations, sample, downloads)
 
     def status(self, destinations):
-        return status_workflow.read_status(self, destinations)
+        return status_workflow.read_status(self.config, self.db, destinations)

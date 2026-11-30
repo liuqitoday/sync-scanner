@@ -41,11 +41,11 @@ EXPECTED = {
     "scanner": ["config", "errors", "paths"],
     "schema": [],
     "service": ["adoption", "change_guard", "domain", "maintenance", "planning", "retry", "status", "transfer", "verification"],
-    "status": ["identity"],
+    "status": ["change_guard", "identity", "retry"],
     "transfer": ["config", "diagnostics", "domain", "errors", "identity", "planning", "rclone", "rotation", "run_budget", "scanner"],
     "verification": ["domain", "errors", "identity", "scanner"],
     "web": ["errors", "web_data"],
-    "web_data": ["config", "db", "diagnostics", "errors", "limits", "rotation", "runtime", "service"],
+    "web_data": ["config", "db", "diagnostics", "errors", "limits", "rotation", "runtime", "status"],
 }
 
 

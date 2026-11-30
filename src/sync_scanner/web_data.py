@@ -18,7 +18,7 @@ from .limits import effective_limits, overridden_limits
 from .diagnostics import classify_error
 from .rotation import select_for_command
 from .runtime import RCLONE_LOG_RE, RUN_DIR_RE, RunLock, atomic_write
-from .service import Service
+from .status import read_status
 
 
 EDITABLE = {
@@ -324,7 +324,7 @@ class Dashboard:
                 try:
                     deadline = time.monotonic() + 5
                     db.conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
-                    self.stats = Service(self.config, db).status(self.config["destinations"])
+                    self.stats = read_status(self.config, db, self.config["destinations"])
                     self.stats.pop("last_run", None)
                 finally:
                     db.close()

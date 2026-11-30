@@ -22,7 +22,7 @@ from sync_scanner.db import Manifest, fingerprint
 from sync_scanner.errors import LockBusy, ScannerError
 from sync_scanner.retry import RetryState
 from sync_scanner.runtime import RunArtifacts, RunLock
-from sync_scanner.service import Service
+from sync_scanner.status import read_status
 from sync_scanner.web import DashboardServer, access_token
 from sync_scanner.web_data import Dashboard, WebError, read_file
 
@@ -80,7 +80,7 @@ class DashboardTests(WebFixture, unittest.TestCase):
     def test_snapshot_is_readonly_cached_and_keeps_destinations_independent(self):
         before = self.files()
         with mock.patch.object(Manifest, "observe", side_effect=AssertionError("source scan")), \
-                mock.patch.object(Service, "status", autospec=True, side_effect=Service.status) as status:
+                mock.patch("sync_scanner.web_data.read_status", side_effect=read_status) as status:
             first = self.dashboard.snapshot()
             self.dashboard.stats_checked -= 100
             for _ in range(3):
@@ -185,7 +185,7 @@ os._exit(0)
         db.close()
         self.assertEqual(self.dashboard.snapshot()["ledger"]["destinations"]["B"]["retry_waiting"], 1)
         self.dashboard.stats_checked -= 61
-        with mock.patch.object(Service, "status", side_effect=AssertionError("future retry must use cache")):
+        with mock.patch("sync_scanner.web_data.read_status", side_effect=AssertionError("future retry must use cache")):
             self.dashboard.snapshot()
         with mock.patch("sync_scanner.retry.time.time", return_value=time.time() + 30):
             snapshot = self.dashboard.snapshot()
@@ -203,7 +203,7 @@ os._exit(0)
         self.dashboard.snapshot()
         self.dashboard.stats_key = None
         self.dashboard.stats_checked -= 61
-        with mock.patch.object(Service, "status", side_effect=sqlite3.OperationalError("interrupted")):
+        with mock.patch("sync_scanner.web_data.read_status", side_effect=sqlite3.OperationalError("interrupted")):
             result = self.dashboard.snapshot()
         self.assertIsNotNone(result["ledger"])
         self.assertTrue(result["stale"])

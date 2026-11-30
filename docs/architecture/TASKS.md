@@ -18,6 +18,7 @@
 | A-12 | 清理文档/构建 allowlist 漂移 | 发布一致性 | 低 | done | 构建归档检查 |
 | A-13 | 提取 `RunBudget` 纯预算对象 | 降低 transfer 分支 | 低 | done | 预算边界测试 + 全量测试 |
 | A-14 | 收拢 adoption/change_guard/retry 的事务表 SQL 到专用 store | 数据访问边界 | 中高 | todo | 事务/回滚测试 + 全量测试 |
+| A-15 | 将状态读模型从 Service 解耦，供页面直接复用 | 页面只读边界 | 低 | done | Web/状态测试 + 全量测试 |
 
 ## 待确认（产品/破坏性）
 

@@ -1,0 +1,17 @@
+# 架构治理进度
+
+## 基线（0.4.7）
+
+- 基线提交：`ef9070c`（已推送到 `origin/main`）。
+- 工作树：独立 Git worktree，分支 `refactor/architecture-governance`。
+- 基线测试：`PYTHONPATH=src python3 -m unittest discover -s tests -q`，257 项，243 通过，14 项真实 rclone 集成测试按环境跳过。
+- 关键约束：Python 3.8+ 标准库、SQLite、rclone；生产 `max_transfer=2G` / `bwlimit=20M` 是用户显式设置，架构治理不得改变其语义。
+- 初始架构地图见 [README.md](README.md)，任务池见 [TASKS.md](TASKS.md)。
+
+## 批次日志
+
+| 日期 | 批次 | 提交 | 结果 | 测试 |
+| --- | --- | --- | --- | --- |
+| 2026-11-30 | 基线地图与治理文档 | 待提交 | 建立模块/状态/偏离地图和任务池 | 基线已完成 |
+
+> 每个批次完成后更新本表，并记录测试命令、结果和独立复审结论。不要只记录“已重构”。

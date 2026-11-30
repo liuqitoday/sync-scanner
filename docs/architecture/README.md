@@ -47,7 +47,12 @@
 | `retry.py` | 持久重试策略、退避计算、目的地冷却 | `retry_file` / `retry_destination` 经 db 访问 | 重试状态唯一权威 |
 | `change_guard.py` | 异常变更基准、暂停、批准令牌 | `guard_*` 经 db 访问 | 保护状态唯一权威 |
 | `rotation.py` | 日历轮换选择与日界 | 无 | 只读配置 |
-| `service.py` | 命令级用例：plan/parity/adopt/run/verify/status | 工作流临时状态 | 当前过大，计划拆为工作流模块 |
+| `service.py` | 命令级用例门面：plan/parity/adopt/run/verify/status | 无（组装依赖） | 约 75 行；实现委托给工作流模块 |
+| `planning.py` | 只读 plan 与重试摘要 | 无 | 见 `service.plan` |
+| `adoption.py` | parity、remote/assume/cloud-sync 接管 | 临时 inventory 表 | 接管事务集中 |
+| `transfer.py` | recover、批次写入、run 执行 | 工作流临时状态 | 高风险核心，继续拆 RunBudget |
+| `verification.py` | 抽样远程校验与下载哈希 | 临时下载文件 | 不含远端写入 |
+| `status.py` | 只读状态投影 | 无 | CLI 与页面共用 |
 | `web_data.py` | 页面只读快照、缓存、配置查看/保存 | 进程内缓存 | 只读；不得扫描源或调用远端 |
 | `web.py` | 单进程 HTTP、认证、会话、路由、安全头 | 会话表 | 不拥有业务状态 |
 | `cli.py` | 参数解析、命令分发、锁与生命周期、退出码 | 进程 | 组合根；不得包含业务算法 |
@@ -72,7 +77,7 @@
 | A-02 | `scanner.py`、`rclone.py`、`service.py` 各有一份相对路径校验 | 规则易漂移 | 提取 `paths.py` |
 | A-03 | `db.py` 既定义 schema，又定义端点解析和指纹；`retry.py` 从 db 导入指纹 | 存储与身份耦合 | 提取 `identity.py` |
 | A-04 | `rclone.py` 从 `retry.py` 导入错误分类 | 传输依赖重试策略 | 提取 `diagnostics.py` |
-| A-05 | `service.py` 773 行，plan/adopt/run/verify/status 混在一起 | 改动局部性差 | 拆分为工作流模块 |
+| A-05 | `service.py` 773 行，plan/adopt/run/verify/status 混在一起 | 改动局部性差 | 已拆为 workflow 模块（ADR-0003） |
 | A-06 | `web_data.py` 重复配置解码、有效值和部分 SQL/状态逻辑 | 页面与 CLI 漂移 | 提取配置编解码和查询接口 |
 | A-07 | `style.css` 存在两套主题层（旧样式 + Archive 覆盖） | 设计系统不唯一 | 合并为一套 token/规则 |
 | A-08 | `app.js` 字段清单与后端 `EDITABLE` 平行维护 | 配置项漂移 | 后端提供设置 schema |

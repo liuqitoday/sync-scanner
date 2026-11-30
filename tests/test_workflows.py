@@ -16,6 +16,7 @@ from sync_scanner.errors import ScannerError
 from sync_scanner.rclone import TransferResult
 from sync_scanner.runtime import RunArtifacts
 from sync_scanner.service import Service
+from sync_scanner.transfer import begin_batch
 
 
 class FakeTransport:
@@ -395,7 +396,7 @@ class WorkflowTests(unittest.TestCase):
         rows = list(self.db.candidates(source, dest, sig))
         log = self.base / "interrupted.jsonl"
         run_id = self.db.start_run("run")
-        self.service._begin_batch(run_id, source, dest, sig, rows, str(log))
+        begin_batch(self.service, run_id, source, dest, sig, rows, str(log))
         log.write_text(json.dumps({"level": "info", "msg": "Copied (new)", "object": "a"}) + "\n{truncated")
         self.assertEqual(self.service.recover(), 1)
         self.assertEqual(self.service.recover(), 0)

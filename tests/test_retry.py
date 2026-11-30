@@ -14,6 +14,7 @@ from sync_scanner.errors import ConfigError
 from sync_scanner.diagnostics import classify_error
 from sync_scanner import scanner
 from sync_scanner.service import Service
+from sync_scanner.transfer import begin_batch
 
 
 class Clock:
@@ -339,7 +340,7 @@ class RetryTests(unittest.TestCase):
         sig = fingerprint(self.config, source, dest, dest["maps"][0])
         rows = list(self.db.candidates(source, dest, sig))
         log = self.base / "crash.jsonl"
-        self.service._begin_batch(self.db.start_run("run"), source, dest, sig, rows, str(log))
+        begin_batch(self.service, self.db.start_run("run"), source, dest, sig, rows, str(log))
         self.service.recover()
         self.assertEqual(self.run_upload(self.destinations[:1])["exit_code"], 1)
         self.assertFalse(self.copies())

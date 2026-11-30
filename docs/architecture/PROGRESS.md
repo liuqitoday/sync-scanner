@@ -16,6 +16,7 @@
 | 2026-11-30 | 叶子基础模块：paths/limits/diagnostics + identity 解耦 | 5d1ca29 | 删除重复路径校验、错误分类和端点解析；统一 rclone 参数构造 | 261 项：247 通过，14 跳过 |
 | 2026-11-30 | Manifest 查询边界：missing/status/retry rows | 9468ac4 | 删除 service 内状态统计 SQL 和重复缺失谓词；CLI 不再读取 batch 表 | 261 项：247 通过，14 跳过 |
 | 2026-11-30 | 配置分节校验、DDL 与文件身份归位 | be8b56c | `validate_config` 拆分为四个有序校验器；schema/文件身份单一来源 | 261 项：247 通过，14 跳过 |
-| 2026-11-30 | 统一重试摘要计算 | 本提交 | plan/status 共用 `RetryState.report`，删除两处重复状态映射 | 261 项：247 通过，14 跳过 |
+| 2026-11-30 | 统一重试摘要计算 | 734d624 | plan/status 共用 `RetryState.report`，删除两处重复状态映射 | 261 项：247 通过，14 跳过 |
+| 2026-11-30 | Service 拆为工作流门面 | 本提交 | service 773→约 75 行；新增 planning/adoption/transfer/verification/status/domain | 261 项：247 通过，14 跳过 |
 
 > 每个批次完成后更新本表，并记录测试命令、结果和独立复审结论。不要只记录“已重构”。

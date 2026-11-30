@@ -16,15 +16,11 @@ from .config import load_config, validate_config
 from .db import Manifest
 from .identity import IDENTITY_KEYS, destination_identity, fingerprint, parse_remotes
 from .errors import ConfigError, LockBusy, ScannerError
+from .fsutil import file_identity
 from .runtime import RunLock
+from .schema import FINGERPRINT_TABLES
 
 
-REWRITTEN_TABLES = {"source_dest", "upload", "batch", "retry_file", "retry_destination"}
-
-
-def _signature(metadata):
-    return (metadata.st_dev, metadata.st_ino, metadata.st_size,
-            metadata.st_mtime_ns, metadata.st_ctime_ns)
 
 
 def _read_private_input(path):
@@ -35,9 +31,9 @@ def _read_private_input(path):
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
             raise ConfigError("迁移配置必须是至多 1 MiB 的普通文件，不能是符号链接或特殊文件")
         content = stream.read(1024 * 1024 + 1)
-        signature = _signature(metadata)
-        if (len(content) > 1024 * 1024 or _signature(os.fstat(stream.fileno())) != signature
-                or _signature(os.lstat(str(path))) != signature):
+        signature = file_identity(metadata)
+        if (len(content) > 1024 * 1024 or file_identity(os.fstat(stream.fileno())) != signature
+                or file_identity(os.lstat(str(path))) != signature):
             raise ConfigError("迁移配置在读取期间发生变化，请重新执行")
     return content, signature
 
@@ -52,7 +48,7 @@ def _endpoints(path):
 
 def _check_inputs(inputs):
     for path, expected in inputs.items():
-        if _signature(os.lstat(str(path))) != expected:
+        if file_identity(os.lstat(str(path))) != expected:
             raise ConfigError("迁移期间配置发生变化，事务未提交；请重新执行")
 
 
@@ -217,7 +213,7 @@ def _state(conn):
     for table in tables:
         quoted = '"' + table.replace('"', '""') + '"'
         columns = [row[1] for row in conn.execute("PRAGMA table_info(" + quoted + ")")
-                   if not (table in REWRITTEN_TABLES and row[1] == "fingerprint")]
+                   if not (table in FINGERPRINT_TABLES and row[1] == "fingerprint")]
         projection = ",".join('"' + column.replace('"', '""') + '"' for column in columns)
         digest.update(json.dumps([table, columns]).encode("utf-8"))
         count = 0

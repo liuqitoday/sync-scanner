@@ -309,17 +309,13 @@ def load_config(path):
     return validate_config(config, config_path)
 
 
-def validate_config(config, config_path):
-    """Validate in memory; relative paths retain the original config directory."""
-    config_path = os.path.abspath(os.path.expanduser(os.fspath(config_path)))
-    _object(config, "配置")
-    _keys(config, ("general", "sources", "destinations", "rotation", "change_guard", "retry"), "配置")
-    general_input = _object(config.get("general"), "general")
+def _validate_general(value, base):
+    """Normalize and validate the general section."""
+    general_input = _object(value, "general")
     allowed_general = set(DEFAULT_GENERAL) | set(_PATH_KEYS) | {"hash_on_mtime_change"}
     _keys(general_input, allowed_general, "general")
     general = dict(DEFAULT_GENERAL)
     general.update(general_input)
-    base = os.path.dirname(config_path)
     for key in _PATH_KEYS:
         if key == "rclone" and key not in general:
             general[key] = "rclone"
@@ -351,8 +347,13 @@ def validate_config(config, config_path):
         if general["hash_on_mtime_change"] is not False:
             raise ConfigError("v1 尚不支持 hash_on_mtime_change=true")
     _budget_options(general, "general")
+    return general
 
-    source_values = config.get("sources")
+
+
+def _validate_sources(value, base):
+    """Normalize source roots and selection rules."""
+    source_values = value
     if not isinstance(source_values, list) or not source_values:
         raise ConfigError("sources 必须是非空数组")
     sources = []
@@ -377,8 +378,13 @@ def validate_config(config, config_path):
             if pattern not in source["exclude"]:
                 source["exclude"].append(pattern)
         sources.append(source)
+    return sources, source_names
 
-    destination_values = config.get("destinations")
+
+
+def _validate_destinations(value, source_names):
+    """Normalize destination mappings and reject overlapping remote roots."""
+    destination_values = value
     if not isinstance(destination_values, list) or not destination_values:
         raise ConfigError("destinations 必须是非空数组")
     destinations = []
@@ -425,7 +431,12 @@ def validate_config(config, config_path):
         dest["maps"] = normalized_maps
         remote_targets.setdefault(dest["remote"], []).extend((name, m["remote_base"]) for m in normalized_maps)
         destinations.append(dest)
+    return destinations
 
+
+
+def _validate_path_layout(general, sources):
+    """Reject state/credential paths inside backup sources or each other."""
     for source in sources:
         root = os.path.realpath(source["root"])
         for key in ("db", "log_dir", "lock", "rclone_config"):
@@ -451,6 +462,19 @@ def validate_config(config, config_path):
     log_dir = os.path.realpath(general["log_dir"])
     if any(os.path.commonpath((sidecar, log_dir)) == sidecar for sidecar in sidecar_paths):
         raise ConfigError("log_dir 不能与 manifest 的 .guard / -wal / -shm 文件重叠")
+
+
+
+def validate_config(config, config_path):
+    """Validate in memory; relative paths retain the original config directory."""
+    config_path = os.path.abspath(os.path.expanduser(os.fspath(config_path)))
+    _object(config, "配置")
+    _keys(config, ("general", "sources", "destinations", "rotation", "change_guard", "retry"), "配置")
+    base = os.path.dirname(config_path)
+    general = _validate_general(config.get("general"), base)
+    sources, source_names = _validate_sources(config.get("sources"), base)
+    destinations = _validate_destinations(config.get("destinations"), source_names)
+    _validate_path_layout(general, sources)
     return {"general": general, "sources": sources, "destinations": destinations,
             "rotation": _rotation(config.get("rotation", {}), destinations),
             "retry": _retry(config.get("retry", {})),

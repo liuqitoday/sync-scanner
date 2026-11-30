@@ -14,11 +14,7 @@ import stat
 import tempfile
 
 from .errors import ScannerError
-
-
-def _signature(metadata):
-    return (metadata.st_dev, metadata.st_ino, metadata.st_size,
-            metadata.st_mtime_ns, metadata.st_ctime_ns)
+from .fsutil import file_identity
 
 
 def _database_files(source):
@@ -34,7 +30,7 @@ def _database_files(source):
             raise ScannerError("Cloud Sync 索引不存在: %s" % source)
         if not stat.S_ISREG(metadata.st_mode):
             raise ScannerError("Cloud Sync 索引及日志必须是普通文件，不能是符号链接")
-        result[suffix] = _signature(metadata)
+        result[suffix] = file_identity(metadata)
     return result
 
 
@@ -42,7 +38,7 @@ def _copy_file(source, target, expected):
     descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
         metadata = os.fstat(stream.fileno())
-        if not stat.S_ISREG(metadata.st_mode) or _signature(metadata) != expected:
+        if not stat.S_ISREG(metadata.st_mode) or file_identity(metadata) != expected:
             raise ScannerError("Cloud Sync 索引在复制期间发生变化；请停止 Cloud Sync 后重试接管")
         output = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(output, "wb") as copied:
@@ -55,7 +51,7 @@ def _copy_file(source, target, expected):
                     raise ScannerError("Cloud Sync 索引在复制期间被截断；请停止 Cloud Sync 后重试接管")
                 copied.write(block)
                 remaining -= len(block)
-        if _signature(os.fstat(stream.fileno())) != expected:
+        if file_identity(os.fstat(stream.fileno())) != expected:
             raise ScannerError("Cloud Sync 索引在复制期间发生变化；请停止 Cloud Sync 后重试接管")
 
 
@@ -64,7 +60,7 @@ def _active_journal(source, expected):
         return False
     descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
-        if _signature(os.fstat(stream.fileno())) != expected:
+        if file_identity(os.fstat(stream.fileno())) != expected:
             raise ScannerError("Cloud Sync 索引在复制期间发生变化；请停止 Cloud Sync 后重试接管")
         # PERSIST mode leaves an inactive journal with a zeroed header.
         return bool(stream.read(8).strip(b"\x00"))

@@ -26,6 +26,8 @@ sync-scanner 用本地 SQLite 账本记录已经上传的文件，调用 rclone 
 
 0.4.5 增加精确路径黑名单和目的地级 `timeout` / `contimeout`；0.4.6 在页面只读展示黑名单；0.4.7 增加“实际生效配置”面板并允许编辑全局 `timeout`。这三个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)。
 
+0.4.8 修正目的地冷却期间的 `retry_waiting` 统计：普通 pending 文件不再被误计为等待重试，目的地 gate 仍由 `retry_destination` 单独报告；页面在冷却到期时也会按 `next_retry_at` 刷新。
+
 架构治理的模块地图、任务池、进度记录和 ADR 见 [docs/architecture](docs/architecture/README.md)；这里的依赖方向、状态所有权和防回归检查与运行时行为同样重要。
 
 详细需求见 [REQUIREMENTS.md](REQUIREMENTS.md)，实现取舍和验收清单见 [docs/DESIGN.md](docs/DESIGN.md)，本地测试及性能结果见 [docs/VALIDATION.md](docs/VALIDATION.md)。本仓库提供代码和本地测试；NAS 重启、OpenList / 阿里云真实传输、带宽实测及恢复演练需要在部署环境完成，不能由本地测试代替。

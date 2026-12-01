@@ -1,6 +1,6 @@
 # 轻量状态页面
 
-0.4.0 起提供可选的 `web` 服务，当前版本 0.4.7，适合在 NAS 查看三个网盘的状态、运行记录和常用配置。服务使用 Python 标准库，页面使用原生 HTML/CSS/JavaScript；不需要 Docker、Node、npm、pip 或额外数据库。每日备份仍由原来的 DSM 任务执行。
+0.4.0 起提供可选的 `web` 服务，当前版本 0.4.8，适合在 NAS 查看三个网盘的状态、运行记录和常用配置。服务使用 Python 标准库，页面使用原生 HTML/CSS/JavaScript；不需要 Docker、Node、npm、pip 或额外数据库。每日备份仍由原来的 DSM 任务执行。
 
 ## 启动与登录
 

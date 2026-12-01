@@ -184,13 +184,17 @@ os._exit(0)
             RetryState(self.config, db).destination_failed(self.config["destinations"][1], {"kind": "transient", "reason": "HTTP 429"})
             db.conn.execute("UPDATE retry_destination SET next_retry_at=?", (time.time() + 10,))
         db.close()
-        self.assertEqual(self.dashboard.snapshot()["ledger"]["destinations"]["B"]["retry_waiting"], 1)
+        destination = self.dashboard.snapshot()["ledger"]["destinations"]["B"]
+        self.assertEqual((destination["ready"], destination["retry_waiting"]), (1, 0))
+        self.assertEqual(destination["retry_destination"]["state"], "waiting")
         self.dashboard.stats_checked -= 61
         with mock.patch("sync_scanner.web_data.read_status", side_effect=AssertionError("future retry must use cache")):
             self.dashboard.snapshot()
         with mock.patch("sync_scanner.retry.time.time", return_value=time.time() + 30):
             snapshot = self.dashboard.snapshot()
-        self.assertEqual(snapshot["ledger"]["destinations"]["B"]["retry_waiting"], 0)
+        destination = snapshot["ledger"]["destinations"]["B"]
+        self.assertEqual((destination["ready"], destination["retry_waiting"]), (1, 0))
+        self.assertEqual(destination["retry_destination"]["state"], "ready")
 
     def test_missing_ledger_does_not_create_one_or_hide_progress(self):
         (self.base / "state.db").unlink()

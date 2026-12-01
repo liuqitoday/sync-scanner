@@ -8,6 +8,14 @@
 
 - 架构治理：提取 `paths` / `limits` / `identity` / `diagnostics` / `schema` 等单一职责模块，拆分 `Service` 工作流，收拢状态查询到 `Manifest`，并加入 AST 依赖矩阵、页面/发布契约和 CSS token/对比度检查。详见 `docs/architecture/` 与 `docs/adr/`。
 
+## [0.4.8] - 2026-12-01
+
+### 修复
+
+- 目的地冷却期间的 `retry_waiting` 统计：只有已有失败记录的文件才计为等待重试，普通 pending 文件保持 `ready`。此前一个文件失败导致目的地进入 1 分钟冷却时，运行摘要会把整个待传队列都标成 `retry_waiting`（NAS 实测 24,999 个），与 `status` 的即时结果不一致。目的地 gate 仍通过 `retry_destination` 单独报告。
+- 状态页面在目的地冷却到期时，即使账本未变化也会按 `next_retry_at` 刷新，避免页面继续显示旧的 waiting 状态。
+- 修正按文件处理 HTTP 500 的测试使用系统时钟和字符串故障（导致本地测试随机器 uptime 偶发失败）；新增“目的地冷却不误标普通待传文件”的回归测试。
+
 ## [0.4.7] - 2026-11-30
 
 ### 新增

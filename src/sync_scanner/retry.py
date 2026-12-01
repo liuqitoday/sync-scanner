@@ -36,7 +36,14 @@ class RetryState:
         stopped = bool(row["retry_stopped"] or (self.policy["enabled"] and row["retry_failures"] >= self.policy["max_attempts"]))
         if stopped or (destination and destination["state"] == "stopped"):
             return "stopped"
-        return "waiting" if row["retry_at"] > self.clock.time() or (destination and destination["state"] == "waiting") else "ready"
+        # A waiting destination gate only delays files that already failed once.
+        # Plain pending files are still "ready"; the gate itself is reported
+        # separately in retry_destination, so a one-minute cooldown must not
+        # relabel the whole backlog as retry_waiting.
+        waiting = row["retry_at"] > self.clock.time()
+        if row["retry_failures"] and destination and destination["state"] == "waiting":
+            waiting = True
+        return "waiting" if waiting else "ready"
 
     def destination_state(self, dest):
         row = self.destination(dest)

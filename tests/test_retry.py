@@ -150,6 +150,29 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(plan["destinations"]["one"]["retry_waiting"], 1)
         self.assertTrue(self.service.status(self.destinations)["destinations"]["one"]["retry_files"])
 
+    def test_destination_cooldown_does_not_mark_unrelated_pending_files(self):
+        self.enable(wait_in_run=False)
+        self.adopt()
+        for name in ("a", "bad", "z"):
+            (self.local / name).write_bytes(b"x")
+        self.transport.fail_destinations.add("one")
+        original = self.transport.copy
+
+        def copy(*args):
+            result = original(*args)
+            if args[1]["name"] == "one":
+                result.failure = classify_error("503 Service Unavailable")
+            return result
+        self.transport.copy = copy
+        result = self.run_upload(self.destinations[:1])
+        self.assertEqual(result["exit_code"], 1, result)
+        plan = self.service.plan(self.destinations[:1], limit=20)["destinations"]["one"]
+        self.assertEqual((plan["ready"], plan["retry_waiting"], plan["retry_stopped"]),
+                         (1, 2, 0), plan)
+        self.assertEqual([item["path"] for item in plan["retry_files"]], ["a", "bad"])
+        status = self.service.status(self.destinations[:1])["destinations"]["one"]
+        self.assertEqual((status["ready"], status["retry_waiting"]), (1, 2), status)
+
     def test_exhaustion_is_not_cleared_by_disabling_or_raising_limit(self):
         self.enable(max_attempts=1)
         self.adopt()
@@ -199,7 +222,7 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(status["two"]["retry_stopped"], 0)
 
     def test_http_500_is_file_scoped_when_other_files_succeed(self):
-        self.clock = Clock()
+        self.enable(wait_in_run=False)
         self.adopt()
         (self.local / "a").write_bytes(b"a")
         (self.local / "b").write_bytes(b"b")
@@ -208,6 +231,9 @@ class RetryTests(unittest.TestCase):
 
         def copy(*args):
             result = original(*args)
+            # The per-file failure is what matters here; the batch itself
+            # must not be treated as a destination-level failure.
+            result.failure = None
             result.failures = {"b": classify_error(
                 "Failed to copy: unchunked simple update failed: Internal Server Error: 500 Internal Server Error")}
             return result

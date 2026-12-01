@@ -313,8 +313,10 @@ class Dashboard:
         # the normal readonly guard will require recovery before recalculating.
         key = (config_view["version"], signature(database_path), signature(database_path + "-wal"),
                signature(general["rclone_config"]))
-        retry_due = self.stats and any(d["retry_waiting"] and d["next_retry_at"] is not None
-                                      and d["next_retry_at"] <= time.time() for d in self.stats["destinations"].values())
+        retry_due = self.stats and any(
+            (d["retry_waiting"] or d["retry_destination"]["state"] == "waiting")
+            and d["next_retry_at"] is not None and d["next_retry_at"] <= time.time()
+            for d in self.stats["destinations"].values())
         if (key != self.stats_key or retry_due) and not busy and time.monotonic() - self.stats_checked >= 60:
             self.stats_checked = time.monotonic()
             try:

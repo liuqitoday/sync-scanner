@@ -4,42 +4,70 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
 
-**English summary** — sync-scanner is a small, dependency-free Python tool that keeps a local SQLite ledger of "what has already been uploaded" and drives `rclone` to push new or changed files from a NAS to one or more WebDAV destinations. It exists because Cloud Sync–style clients re-verify the whole remote tree every time the daemon starts, which takes hours at ~150k files. sync-scanner never enumerates the remote tree during a normal run: it scans local metadata, diffs against the ledger, and uploads only the files that are new or changed. Existing cloud data is adopted read-only from the Cloud Sync index (`adopt --mode cloud-sync`) or from a remote listing (`--mode remote`) without re-uploading anything. It also supports daily destination rotation, a change-guard that pauses uploads when a large fraction of files suddenly change, persistent exponential backoff, and an optional local status page. Requirements: Python 3.8+ (stdlib only), SQLite 3.24+, rclone. Docs and CLI output are in Chinese; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) to get started.
+**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.4.8**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
 
-sync-scanner 用本地 SQLite 账本记录已经上传的文件，调用 rclone 把 NAS 的新增和变化文件上传到 WebDAV。它是每天执行一次的 Python 批处理工具。日常运行仅扫描本地元数据；文件没有变化时不启动 rclone，也不查询远端。
+sync-scanner 是一个每天运行一次的本地账本工具：扫描 NAS 的文件元数据，只把新增或变化的文件交给 `rclone` 上传到 WebDAV。它使用 Python 标准库和 SQLite，不要求生产环境执行 `pip install`；CLI 和用户文案以中文为主。
 
-现有云端文件通过只读 `adopt` 接管。每个目的地各自记账，支持同一目录备份到三个或更多 WebDAV 目的地；某个目的地已备份，不会使其他目的地跳过待传文件。本地删除只记为 missing，远端文件保留。源目录只读，Syncthing 和 Cloud Sync 的配置不由本工具管理。
+核心能力：
 
-0.2.0 新增每日目的地轮换和异常变更暂停：按固定日期循环每天只运行一个目的地；大量原有文件被修改或消失时，在上传前暂停，并跨天、跨目的地保持暂停，直到人工核对后解除。只保存文件元数据基准，不保存文件内容快照或历史版本。
+- 本地 SQLite 账本按“文件 × 目的地”保存成功证据，多个目的地相互独立。
+- 日常 `run` 不递归列举远端，只扫描本地并上传新增或变化文件。
+- `adopt` 只读接管已有远端文件，支持远端清单和 Cloud Sync 索引。
+- 每日目的地轮换、异常变更暂停、持久指数退避和目的地冷却。
+- 可选的轻量状态页面，查看统计、运行记录和当前传输进度。
 
-0.3.0 增加持久指数退避、失败次数上限、目的地冷却、显式重试重置和本地部署预检。准备上线请先阅读 [NAS 部署步骤](docs/DEPLOYMENT.md)。
+设计边界：本地删除只记为 `missing`，不会删除远端文件；工具不保存内容快照或历史版本；change guard 只比较文件元数据，不能替代快照、版本控制或完整的勒索软件/内容损坏检测。状态页面只应在可信局域网使用，远程访问请使用 SSH 隧道，详见 [SECURITY.md](SECURITY.md)。
 
-0.4.0 增加可选的轻量网页：查看每日轮换、各目的地统计、当前传输、最近运行记录，并编辑常用配置。使用 Python 标准库和原生页面，不需要额外运行环境；不扫描源目录或查询网盘，上传时也可以查看进度。部署目录运行 `./scripts/run-web.sh`，局域网访问加 `--host 0.0.0.0`；首次访问使用 `config.json.web-token` 中自动生成的口令。完整说明见 [状态页面](docs/WEB.md)。
+## 快速开始
 
-0.4.1 修复账号切换后误用旧成功记录、重新接管时忽略远端缺失文件、重试后扫描失败仍显示成功，以及日志写入失败的收尾问题；同时校验 Cloud Sync 索引与会话作用域、减少接管与重试统计内存、修复 WAL 崩溃后的状态缓存，限制页面慢请求并避免保存期间丢失修改。
+下面的命令适合先用小目录和独立账本做灰度。先编辑 `config.json` 中的源目录、WebDAV 映射和 rclone 路径，再执行命令：
 
-0.4.2 补齐上述账号指纹变化的升级流程：**账号、端点和映射未变时，迁移旧指纹并保留已有备份证据**。普通写命令遇到尚未迁移的旧指纹会先明确拒绝，保留原审批和上传记录；迁移工具默认严格只读，实际写入前核对升级前的 rclone.conf，并生成私有一致备份。已迁移的 0.4.1 账本使用相同指纹与 schema 3。具体步骤见 [升级说明](docs/DEPLOYMENT.md#041-账号身份升级)。
+```sh
+git clone https://github.com/liuqitoday/sync-scanner.git
+cd sync-scanner
+cp config.example.json config.json
+$EDITOR config.json
 
-0.4.3 修复状态页面在十万级文件账本上统计超时、始终显示“账本统计暂不可读”的问题：`status` 的计数改为在 SQLite 中聚合，只对待传文件逐行计算重试状态（实测 5.05 秒降到 2.33 秒）。
+# 只检查本地环境；不连接远端、不上传
+PYTHONPATH=src python3 -m sync_scanner -c config.json doctor
 
-0.4.4 增加 `general.upload_order`：默认 `path` 保持原有路径顺序；设为 `size_desc` 时优先上传最大的文件，适合大量小文件与少量大文件同时积压的首次迁移。
+# 创建账本和运行目录；不上传
+PYTHONPATH=src python3 -m sync_scanner -c config.json init
 
-0.4.5 增加精确路径黑名单和目的地级 `timeout` / `contimeout`；0.4.6 在页面只读展示黑名单；0.4.7 增加“实际生效配置”面板并允许编辑全局 `timeout`。这三个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)。
+# 只读接管已有远端文件；不上传
+PYTHONPATH=src python3 -m sync_scanner -c config.json adopt --mode remote
 
-0.4.8 修正目的地冷却期间的 `retry_waiting` 统计：普通 pending 文件不再被误计为等待重试，目的地 gate 仍由 `retry_destination` 单独报告；页面在冷却到期时也会按 `next_retry_at` 刷新。
+# 查看待传清单；不上传
+PYTHONPATH=src python3 -m sync_scanner -c config.json plan --limit 30 --json
 
-架构治理的模块地图、任务池、进度记录和 ADR 见 [docs/architecture](docs/architecture/README.md)；这里的依赖方向、状态所有权和防回归检查与运行时行为同样重要。
+# 确认清单后再上传；这里用小预算做灰度
+PYTHONPATH=src python3 -m sync_scanner -c config.json run \
+  --max-transfer 256M --max-duration 15m
 
-详细需求见 [REQUIREMENTS.md](REQUIREMENTS.md)，实现取舍和验收清单见 [docs/DESIGN.md](docs/DESIGN.md)，本地测试及性能结果见 [docs/VALIDATION.md](docs/VALIDATION.md)。本仓库提供代码和本地测试；NAS 重启、OpenList / 阿里云真实传输、带宽实测及恢复演练需要在部署环境完成，不能由本地测试代替。
+# 抽样校验已记账文件
+PYTHONPATH=src python3 -m sync_scanner -c config.json verify --sample 100 --download 3
+```
+
+`adopt`、`plan` 和 `run --dry-run` 都不会上传；只有 `run` 会写入远端。多个目的地可以先为单个目的地加 `--dest NAME` 灰度。正式部署前请完整阅读 [NAS 部署步骤](docs/DEPLOYMENT.md)，不要直接把示例路径、日期或 WebDAV 映射用于生产。
+
+## 目录
+
+- [环境与安装](#环境与安装) · [配置](#配置) · [首次接管](#首次接管)
+- [每日轮换目的地](#每日轮换目的地) · [异常变更暂停与恢复](#异常变更暂停与恢复)
+- [常用命令](#常用命令) · [网盘上传失败与指数退避](#网盘上传失败与指数退避)
+- [DSM 每日调度](#dsm-每日调度) · [账本备份与恢复演练](#账本备份与恢复演练)
+- [故障排查与边界](#故障排查与边界) · [开发验证](#开发验证)
+- [状态页面](docs/WEB.md) · [部署文档](docs/DEPLOYMENT.md) · [变更日志](CHANGELOG.md)
+- [需求与设计](REQUIREMENTS.md) · [架构治理](docs/architecture/README.md) · [安全说明](SECURITY.md)
 
 ## 环境与安装
 
 - Python **3.8+**，仅使用标准库；配置格式为 JSON。解释器构建需支持 `scandir(fd)`、`open/stat(dir_fd)` 和不跟随符号链接的目录打开，`doctor` 会检查；缺少这些接口时明确拒绝扫描。
 - SQLite **3.24+**（Python 自带 `sqlite3`），索引使用 WAL。
 - Linux / DSM 或 macOS，使用系统文件锁；生产环境建议在 NAS 本机运行。
-- rclone 建议固定 **v1.76.0**。升级后重新执行集成测试，再进行小目录验证。
+- rclone 建议固定 **v1.76.0**。升级后重新执行集成测试，再进行小目录验证；从 [rclone 下载站](https://downloads.rclone.org/v1.76.0/) 下载并核对发布的 SHA-256。
 
-NAS 已确认的 Python 是 `/usr/bin/python3` 3.8.15；DS920+ 对应 rclone `linux-amd64`。从 [rclone 下载站](https://downloads.rclone.org/v1.76.0/) 下载该版本压缩包并核对发布的 SHA-256。部署目录建议为 `/volume1/backup/sync-scanner`：
+生产部署可以直接复制 `src`、`scripts` 和配置示例到 NAS 目录，不需要安装 Python 包。下面的路径是 Synology 示例，请替换为你的部署目录、Python 可执行文件和 rclone 路径：
 
 ```sh
 mkdir -p /volume1/backup/sync-scanner/bin
@@ -55,7 +83,7 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 /usr/bin/python3 -m sync_scanner --help
 ```
 
-无需 `pip install`。手动执行可使用 `PYTHONPATH=./src python3 -m sync_scanner`；调度脚本自动设置项目的 `src` 路径。
+无需 `pip install`。手动执行可使用 `PYTHONPATH=./src python3 -m sync_scanner`；调度脚本自动设置项目的 `src` 路径。开发时也可以按需执行 `python3 -m pip install -e .`，安装 `sync-scanner` 命令行入口。
 
 ## 配置
 
@@ -70,7 +98,7 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 | `tpslimit` | `0.5`，请求节流；burst 固定为 1 |
 | `max_transfer` | `20G`，一次 run 的全局上传预算，本次选中的目的地共同消耗 |
 | `max_duration` | `4h`，一次 run 的全局时长上限 |
-| `retries` / `low_level_retries` | 默认 `1` / `5`；高层固定 1。启用应用层 retry 时建议低层设 1，示例已如此配置 |
+| `retries` / `low_level_retries` | 代码默认 `1` / `5`；`config.example.json` 示例为 `1` / `1`。高层固定为 1，启用应用层 retry 时建议低层设为 1 |
 | `timeout` / `contimeout` | `5m` / `30s` |
 | `batch_size` | `100`，每批待传清单的文件数上限 |
 | `upload_order` | `path`，按相对路径排序；设为 `size_desc` 时优先上传最大的文件，适合大量小文件与少量大文件同时积压的场景 |
@@ -261,12 +289,13 @@ Cloud Sync 索引逐项写入临时 SQLite 表，不在内存保留整份路径�
 | `run` / `plan` | 启用轮换时只选当天目的地；未启用时选择全部目的地 |
 | `run --dest 115` | 只执行指定目的地 |
 | `run --max-transfer 1G --max-duration 30m` | 覆盖本次全局预算 |
-| `run --dry-run` | 等价于 plan，无文件系统写入和远端请求 |
+| `run --dry-run`（别名 `--plan`） | 等价于 plan，无文件系统写入和远端请求 |
 | `verify --sample 100 --download 3` | 抽查已记账成功的文件；可选下载后比较 SHA-256 |
 | `status --json` | 查询账本中的上次运行、待传、失败和 missing 统计 |
 | `web --host 127.0.0.1 --port 8787` | 启动轻量状态与配置页面；可加 `--read-only` 禁用修改 |
 | `approve-changes --token TOKEN` | 重新扫描、核对令牌，更新保护基准并解除暂停，不上传 |
 | `retry-reset --dest 115` | 重置指定目的地的重试等待与计数，不上传、不解除异常保护 |
+| `retry-reset --all` | 重置所有目的地的重试等待与计数，不上传、不解除异常保护 |
 
 账号指纹的一次性迁移使用 `python3 scripts/migrate-endpoint-fingerprint.py -c config.json` 默认只读预演；实际写入加 `--apply --previous-rclone-config /升级前备份/rclone.conf`。脚本自行加载部署目录的 src；它只操作账本，不扫描源或查询网盘，完整约束见部署文档。
 
@@ -396,16 +425,13 @@ sha256sum \
 
 ## 开发验证
 
-从仓库目录运行标准库测试：
+最近一次本地验证（0.4.8）为 **286 项测试、272 项通过、14 项真实 rclone 集成测试因未设置测试二进制而跳过**；完整记录见 [验证记录](docs/VALIDATION.md)。从仓库目录运行标准库测试：
 
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v
-# 安装了指定版本 rclone 后，启用真实本地 WebDAV 测试：
-RCLONE_TEST_BINARY=/绝对路径/rclone PYTHONPATH=src \
-  python3 -m unittest discover -s tests -v
 ```
 
-测试应覆盖本地扫描、差异与状态机、只读预演、映射门禁、预算和失败恢复，以及三目的地轮换、跨天暂停、显式批准和旧账本迁移。真实 rclone 集成测试使用本地 `rclone serve webdav`，以临时数据验证接管、同尺寸变化、重复运行和远端结果。测试方式与环境结果以测试输出和 [验收清单](docs/DESIGN.md#验收清单) 为准；不要把模拟进程结果当作真实 NAS 验收。
+设置 `RCLONE_TEST_BINARY=/绝对路径/rclone` 后，会额外启用本地 `rclone serve webdav` 集成测试。测试覆盖本地扫描、差异与状态机、只读预演、映射门禁、预算和失败恢复，以及三目的地轮换、跨天暂停、显式批准和旧账本迁移。测试结果不替代 NAS 重启、OpenList / 阿里云真实传输、带宽实测和恢复演练。
 
 ## 项目结构
 

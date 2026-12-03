@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
 
-**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.5.3**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
+**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.6.0**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
 
 sync-scanner 是一个每天运行一次的本地账本工具：扫描 NAS 的文件元数据，只把新增或变化的文件交给 `rclone` 上传到 WebDAV。它使用 Python 标准库和 SQLite，不要求生产环境执行 `pip install`；CLI 和用户文案以中文为主。
 
@@ -14,7 +14,7 @@ sync-scanner 是一个每天运行一次的本地账本工具：扫描 NAS 的�
 - 日常 `run` 不递归列举远端，只扫描本地并上传新增或变化文件。
 - `adopt` 只读接管已有远端文件，支持远端清单和 Cloud Sync 索引。
 - 每日目的地轮换、异常变更暂停、持久指数退避和目的地冷却。
-- 可选的轻量状态页面，查看统计、运行记录和当前传输进度。
+- 可选的 [NAS 备份控制台](docs/WEB.md)，查看今日目标、任务进度和运行原因，也可调整目的地限额及常用策略。
 
 设计边界：本地删除默认只记为 `missing`，不会删除远端文件；目的地可显式设置 `missing_policy=delete` 镜像本地删除。工具不保存内容快照或历史版本；change guard 只比较文件元数据，不能替代快照、版本控制或完整的勒索软件/内容损坏检测。状态页面只应在可信局域网使用，远程访问请使用 SSH 隧道，详见 [SECURITY.md](SECURITY.md)。
 
@@ -456,7 +456,7 @@ sha256sum \
 
 ## 开发验证
 
-最近一次本地验证（0.5.3）为 **309 项测试全部通过，包含真实 rclone 1.76.0 WebDAV 端到端集成测试**；完整记录见 [验证记录](docs/VALIDATION.md)。从仓库目录运行标准库测试：
+0.6.0 的本地验证覆盖标准库回归、真实 rclone 1.76.0 的本地 WebDAV 端到端测试、Python 3.8 的 Web 契约和浏览器交互，详见 [验证记录](docs/VALIDATION.md)。从仓库目录运行标准库测试：
 
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v

@@ -1,42 +1,115 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = {snapshot: null, config: null, tab: "overview", timer: null, fetching: false, dirty: false, authenticated: false, saveError: "", busy: false, saving: false, refreshSeconds: 15, dialogReturnFocus: null};
+const state = {
+  snapshot: null, statusFailed: false, config: null, route: {page: "overview"},
+  filters: {destination: "all", command: "all", result: "all"},
+  authenticated: false, authEpoch: 0, timer: null, fetching: false,
+  refreshSeconds: 15, busy: false, dirty: false, loadingConfig: false,
+  saving: false, configFeedback: "", configError: false, review: null,
+  loadingReview: false, runRequest: 0, runView: null, limitFields: [], order: []
+};
 const count = (value) => value == null ? "—" : Number(value).toLocaleString("zh-CN");
 const date = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "—";
 const bytes = (value) => {if (value == null) return "—"; let n = Number(value), i = 0; const units = ["B", "KiB", "MiB", "GiB", "TiB"]; while (n >= 1024 && i < 4) {n /= 1024; i++;} return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;};
 const node = (tag, text, cls) => {const el = document.createElement(tag); if (text != null) el.textContent = String(text); if (cls) el.className = cls; return el;};
 const tag = (text, cls = "") => node("span", text, `tag ${cls}`);
 const commandNames = {run: "备份任务", scan: "本地扫描", adopt: "接管已有备份", init: "初始化", verify: "备份校验", parity: "映射校验", "retry-reset": "重置重试", "approve-changes": "批准变更"};
-const resultNames = {ok: "已完成", failed: "有未完成项", paused: "异常暂停", budget_exhausted: "预算已用尽", interrupted: "运行中断", running: "正在运行"};
+const resultNames = {ok: "已完成", failed: "有未完成项", paused: "保护暂停", budget_exhausted: "达到预算", interrupted: "运行中断", running: "正在运行"};
 const reasonText = value => {const reasons = {"HTTP 401": "认证失败", "HTTP 403": "访问被拒绝", "HTTP 413": "文件超过服务限制", "HTTP 429": "网盘限制请求频率", "HTTP 507": "网盘存储空间不足", "HTTP 503": "服务暂时不可用", "HTTP 504": "网关超时"}; return reasons[value] ? `${reasons[value]}（${value}）` : value;};
-function notice(text) {$('message').hidden = !text; $('message').textContent = text || ""; $('message').setAttribute("aria-live", text ? "polite" : "off");}
-function focusLogin() {window.setTimeout(() => $('token')?.focus({preventScroll: true}), 0);}
-function signedOut() {state.authenticated = false; state.config = null; state.snapshot = null; state.dirty = false; clearTimeout(state.timer); if ($('run-dialog').open) $('run-dialog').close(); $('app').hidden = true; $('login').hidden = false; $('token').setAttribute("aria-invalid", "false"); focusLogin();}
+const panels = {overview: "overview", destinations: "destination-page", history: "history", run: "run-page", settings: "settings"};
+const settingsGroups = {general: "传输限制", rotation: "轮换规则", protection: "重试与保护", rules: "文件规则"};
+
+function routeLink(text, href, cls = "text-button", key = href) {
+  const link = node("a", text, cls);
+  link.href = href;
+  link.dataset.focusKey = key;
+  return link;
+}
+const destinationHref = name => `#destinations/${encodeURIComponent(name)}`;
+const runHref = (id, page = 1) => `#runs/${encodeURIComponent(id)}${page > 1 ? `?event_page=${page}` : ""}`;
+
+function replaceStable(target, ...children) {
+  if (target.childNodes.length === children.length && children.every((child, index) => child.isEqualNode(target.childNodes[index]))) return;
+  const active = document.activeElement;
+  const key = target.contains(active) ? active.dataset.focusKey : null;
+  target.replaceChildren(...children);
+  if (key) [...target.querySelectorAll("[data-focus-key]")].find(el => el.dataset.focusKey === key)?.focus({preventScroll: true});
+}
+
+function notice(text) {
+  $('message').hidden = !text;
+  if ($('message').textContent !== (text || "")) $('message').textContent = text || "";
+}
+
+function signedOut(message = "") {
+  state.authEpoch++;
+  state.authenticated = false;
+  state.snapshot = state.config = state.runView = state.review = null;
+  state.limitFields = [];
+  state.dirty = state.busy = state.saving = state.fetching = state.statusFailed = false;
+  state.loadingConfig = state.loadingReview = state.configError = false;
+  state.configFeedback = "";
+  state.filters = {destination: "all", command: "all", result: "all"};
+  clearTimeout(state.timer);
+  if ($('config-review').open) $('config-review').close();
+  for (const id of ["activity", "destinations", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config"]) $(id).replaceChildren();
+  $('boot').hidden = $('app').hidden = true;
+  $('login').hidden = false;
+  $('token').value = "";
+  setTokenVisibility(false);
+  $('token').removeAttribute("aria-invalid");
+  $('login-error').textContent = message;
+  $('token').focus({preventScroll: true});
+}
+
+class ApiError extends Error {
+  constructor(message, status = 0, code = "") {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function api(path, data) {
+  const epoch = state.authEpoch;
   const options = {credentials: "same-origin", cache: "no-store"};
   if (data !== undefined) Object.assign(options, {method: "POST", headers: {"Content-Type": "application/json", "X-Scanner-Request": "1"}, body: JSON.stringify(data)});
-  const response = await fetch(path, options);
-  const value = await response.json();
-  if (!response.ok) {if (response.status === 401 && path !== "/api/login") signedOut(); throw new Error(value.error || "请求失败");}
+  let response;
+  try {response = await fetch(path, options);} catch (_) {throw new ApiError("无法连接控制台服务，请检查 NAS 和网络。");}
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401 && path !== "/api/login" && state.authenticated && epoch === state.authEpoch) {
+      signedOut(state.dirty ? "会话已过期，未保存的修改已丢弃。请重新登录。" : "会话已过期，请重新登录。");
+    }
+    throw new ApiError(value.error || "控制台暂时无法处理请求。", response.status, value.code);
+  }
   return value;
 }
+
 function runStatus(run) {
-  if (!run.complete) return state.snapshot?.busy && state.snapshot?.history[0]?.id === run.id ? ["正在运行", "blue"] : ["未正常结束", "bad"];
+  if (!run.complete) return isCurrent(run) ? ["正在运行", "blue"] : ["未正常结束", "bad"];
   return [resultNames[run.status] || run.status || "未知", run.status === "ok" ? "ok" : run.status === "budget_exhausted" ? "wait" : "bad"];
 }
+const isCurrent = run => !!(state.snapshot?.busy && !run.complete && state.snapshot.history[0]?.id === run.id);
+const latestBackup = data => data.history.find(run => run.command === "run" && !isCurrent(run));
+
 function renderRotation(data) {
   const rotation = data.rotation, dests = data.destinations;
   const order = rotation.order || dests.map(d => d.name);
   const scheduled = rotation.scheduled_destination;
   const index = order.indexOf(scheduled);
   const sequence = index < 0 ? order : [...order.slice(index), ...order.slice(0, index)];
+  const today = $('today-destination');
+  replaceStable(today, scheduled ? routeLink(scheduled, destinationHref(scheduled), "") : document.createTextNode(rotation.enabled ? "轮换尚未开始" : "全部目的地"));
+  $('today-note').textContent = scheduled ? "按当前轮换规则计算"
+    : rotation.enabled ? `轮换从 ${rotation.start_date} 开始` : "未启用轮换，计划任务默认处理全部目的地";
   $('rotation-note').textContent = rotation.enabled ? `按天循环 · UTC${rotation.utc_offset}` : "未启用轮换，每次处理全部目的地";
-  $('rotation').replaceChildren(...sequence.map((name, i) => {
-    const dest = dests.find(d => d.name === name);
-    const step = node("div", null, `rotation-step ${i === 0 && scheduled ? "active" : ""}`);
-    const day = node("div", rotation.enabled && scheduled ? ["今天", "明天", "后天"][i] || `${i} 天后` : "备份目的地", "day");
-    if (i === 0 && scheduled) day.append(tag("本日目标", "blue"));
-    step.append(day, node("strong", name), node("div", dest?.remote || "", "remote")); return step;
+  replaceStable($('rotation'), ...sequence.map((name, index) => {
+    const step = node("div", null, `rotation-step ${index === 0 && scheduled ? "active" : ""}`);
+    const day = rotation.enabled && scheduled ? ["今天", "明天", "后天"][index] || `${index} 天后`
+      : rotation.enabled ? `第 ${index + 1} 顺位` : "备份目的地";
+    step.append(node("div", day, "day"), routeLink(name, destinationHref(name)));
+    return step;
   }));
 }
 function renderMetrics(data) {
@@ -48,8 +121,9 @@ function renderMetrics(data) {
   const waiting = reportValues.reduce((total, report) => total + Number(report.retry_waiting || 0), 0);
   const stopped = reportValues.reduce((total, report) => total + Number(report.retry_stopped || 0), 0);
   const guardLatched = !!data.ledger?.change_guard?.latched;
-  const ready = reportValues.filter(report => !report.blocked && !report.retry_stopped && !guardLatched).length;
-  const last = data.history?.[0];
+  const ready = reportValues.filter(report => !report.blocked && !report.retry_stopped
+    && !["waiting", "stopped"].includes(report.retry_destination?.state) && !guardLatched).length;
+  const last = latestBackup(data);
   $('metric-destinations').textContent = `${destinations.length} 个`;
   $('metric-destinations-note').textContent = data.ledger ? `${ready} 个已就绪` : "等待首次账本统计";
   $('metric-pending').textContent = data.ledger ? count(pending) : "—";
@@ -57,67 +131,168 @@ function renderMetrics(data) {
   $('metric-retry').textContent = data.ledger ? count(waiting + stopped) : "—";
   $('metric-retry-note').textContent = data.ledger ? `等待 ${count(waiting)} · 停止 ${count(stopped)}` : "等待或停止重试";
   $('metric-last-run').textContent = last ? runStatus(last)[0] : "—";
-  $('metric-last-run-note').textContent = last ? (last.finished_at ? date(last.finished_at) : `开始于 ${date(last.started_at)}`) : "还没有运行摘要";
+  $('metric-last-run-note').textContent = last ? (last.finished_at ? date(last.finished_at) : `开始于 ${date(last.started_at)}`) : "暂无备份记录";
 }
 function renderActivity(data) {
-  const panel = $('activity'); panel.className = "activity"; panel.replaceChildren();
-  const active = data.current, guard = data.ledger?.change_guard;
+  const panel = $('activity'), content = [];
+  let tone = "";
+  const active = data.current, guard = data.ledger?.change_guard, last = latestBackup(data);
+  const describe = (title, message, action) => {
+    content.push(node("h2", title), node("p", message));
+    if (action) content.push(action);
+  };
   if (data.busy) {
-    const a = active?.activity || {};
+    const activity = active?.activity || {};
     const names = {starting: "任务正在启动", scanning: "正在扫描本地文件", adopting: "正在接管已有备份", checking: "正在校验路径映射", verifying: "正在校验备份", approving: "正在核对变更", resetting: "正在重置重试", uploading: "正在上传", deleting: "正在删除远端副本", waiting: "等待下次重试", finished: "正在完成任务"};
-    panel.append(node("h2", `${names[a.phase] || "备份或维护任务正在运行"}${a.destination ? " · " + a.destination : ""}`));
-    panel.append(node("p", a.phase === "waiting" ? `下次允许重试：${date(a.next_retry_at)}` : a.phase === "uploading" ? `源目录：${a.source || "—"}，第 ${a.batch || "—"} 批` : a.phase === "deleting" ? `已删除 ${count(a.deleted || 0)} 个远端副本，待处理 ${count(a.delete_deferred || 0)} 个` : "任务运行期间仍可查看页面，配置保存暂时停用。"));
+    tone = "blue";
+    const stage = names[activity.phase] || "备份或维护任务正在运行";
+    const message = activity.phase === "waiting" ? `下次可重试：${date(activity.next_retry_at)}`
+      : activity.phase === "uploading" ? `源目录：${activity.source || "—"}，第 ${activity.batch || "—"} 批`
+      : activity.phase === "deleting" ? `已删除 ${count(activity.deleted || 0)} 个远端副本，剩余 ${count(activity.delete_deferred || 0)} 个`
+      : "运行期间仍可查看状态，暂不能保存配置。";
+    describe(activity.destination ? `${stage} · ${activity.destination}` : stage, message,
+      active?.id ? routeLink("查看当前任务", runHref(active.id)) : null);
     const stats = active?.stats;
-    if (stats && a.phase === "uploading") {
+    if (stats && activity.phase === "uploading") {
       const metrics = node("div", null, "activity-metrics");
       for (const [label, value] of [["当前批次传输计数", bytes(stats.bytes)], ["当前速率", `${bytes(stats.speed)}/s`], ["本批完成文件", count(stats.transfers)]]) {
         const item = node("div", label); item.append(node("strong", value)); metrics.append(item);
       }
-      panel.append(metrics);
-      if (stats.files?.[0]?.name) panel.append(node("p", `当前文件：${stats.files[0].name}`));
-      panel.append(node("p", `日志更新时间：${date(stats.time)}`, "small"));
+      content.push(metrics);
+      if (stats.files?.[0]?.name) content.push(node("p", `当前文件：${stats.files[0].name}`));
+      content.push(node("p", `进度日志更新于 ${date(stats.time)}`, "small"));
     }
   } else if (guard?.latched) {
-    panel.classList.add("bad"); panel.append(node("h2", "异常变更保护已暂停上传"), node("p", "请先核对本地文件和变更报告，再通过命令行显式批准；修改阈值不会解除已有暂停。"));
+    tone = "bad";
+    const pausedRun = data.history.find(run => run.status === "paused" || run.change_guard?.latched);
+    describe("变更保护已暂停备份", "先核对本地文件和变更报告，再通过命令行批准。调整阈值不会解除暂停。",
+      routeLink(pausedRun ? "查看暂停原因" : "查看运行记录", pausedRun ? runHref(pausedRun.id) : "#history"));
   } else {
-    const stopped = Object.values(data.ledger?.destinations || {}).reduce((n, d) => n + d.retry_stopped, 0);
-    const last = data.history[0];
-    if (stopped) {panel.classList.add("wait"); panel.append(node("h2", `${count(stopped)} 个文件已停止自动重试`), node("p", "查看目的地状态与运行记录。排除故障后，使用 retry-reset --dest 名称 恢复。"));}
-    else if (last && (!last.complete || last.status !== "ok")) {panel.classList.add("wait"); panel.append(node("h2", `最近任务：${runStatus(last)[0]}`), node("p", "当前没有任务运行。请查看运行详情中的结果和提示。"));}
-    else panel.append(node("h2", "当前空闲，等待计划任务"), node("p", last ? `最近任务结束于 ${date(last.finished_at)}。页面不会自行发起备份。` : "尚无运行记录。完成初始化和接管后，计划任务的结果将出现在这里。"));
-  }
-}
-function renderDestinations(data) {
-  $('ledger-time').textContent = data.ledger_at ? `${data.stale ? "上次统计" : "统计更新"}：${date(data.ledger_at)}` : "等待首次账本统计";
-  $('destinations').replaceChildren(...data.destinations.map(dest => {
-    const report = data.ledger?.destinations[dest.name];
-    const row = node("tr"); const identity = node("td"); identity.append(node("strong", dest.name));
-    for (const mapping of dest.maps) identity.append(node("div", `${dest.remote}:${mapping.remote_base}`, "path"));
-    let text = "尚无统计", cls = "";
-    if (report) {
-      if (report.blocked) {text = "待验证 / 接管"; cls = "wait";}
-      else if (data.ledger.change_guard.latched) {text = "异常暂停"; cls = "bad";}
-      else if (report.retry_stopped) {text = "重试已停止"; cls = "bad";}
-      else if (report.retry_waiting) {text = "等待重试"; cls = "wait";}
-      else if (report.pending) {text = "有待传文件"; cls = "blue";}
-      else {text = "已备份"; cls = "ok";}
+    const reports = Object.entries(data.ledger?.destinations || {});
+    const stopped = reports.filter(([, report]) => report.retry_stopped || report.retry_destination?.state === "stopped");
+    const blocked = reports.filter(([, report]) => report.blocked);
+    if (stopped.length) {
+      tone = "bad";
+      const total = stopped.reduce((sum, [, report]) => sum + report.retry_stopped, 0);
+      describe(total ? `${count(total)} 个文件已停止自动重试` : "目的地已停止自动重试", "查看失败原因。排除故障后，再从 NAS 重置重试。",
+        routeLink("查看受影响目的地", stopped.length === 1 ? destinationHref(stopped[0][0]) : "#destinations"));
+    } else if (last && last.status !== "ok" && last.status !== "budget_exhausted") {
+      tone = runStatus(last)[1];
+      describe(`最近备份：${runStatus(last)[0]}`, "查看本次运行的原因和建议，再决定下一步。", routeLink("查看运行详情", runHref(last.id)));
+    } else if (blocked.length) {
+      tone = "wait";
+      describe(`${count(blocked.length)} 个目的地待验证或接管`, "先完成映射验证和接管，再由计划任务备份。",
+        routeLink("查看目的地", blocked.length === 1 ? destinationHref(blocked[0][0]) : "#destinations"));
+    } else if (last?.status === "budget_exhausted") {
+      tone = "wait";
+      describe("最近备份达到预算", "本次任务按预算停止，剩余文件留待后续任务处理。", routeLink("查看运行详情", runHref(last.id)));
+    } else {
+      describe("当前没有任务运行", last ? `最近一次备份结束于 ${date(last.finished_at)}。` : "尚无备份记录，初始化并接管后，计划任务的结果将在此显示。",
+        last ? routeLink("查看最近备份", runHref(last.id)) : null);
     }
-    const status = node("td"); status.append(tag(text, cls));
-    if (report?.retry_destination?.reason) status.append(node("div", reasonText(report.retry_destination.reason), "path"));
-    if (report?.next_retry_at) status.append(node("div", `可重试于 ${date(report.next_retry_at)}`, "path"));
-    const values = [["已备份", "ok"], ["待传", "pending"], ["待删远端", "deletable"], ["已删除", "deleted"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"]].map(([label, key]) => {
-      const cell = node("td", count(report?.[key])); cell.dataset.label = label; return cell;
-    });
-    row.append(identity, status, ...values);
+  }
+  panel.className = `activity ${tone}`.trimEnd();
+  replaceStable(panel, ...content);
+}
+
+function destinationStatus(data, report) {
+  if (!report) return ["尚无统计", ""];
+  if (data.ledger.change_guard?.latched) return ["保护暂停", "bad"];
+  if (report.blocked) return ["待验证 / 接管", "wait"];
+  if (report.retry_stopped || report.retry_destination?.state === "stopped") return ["重试已停止", "bad"];
+  if (report.retry_waiting || report.retry_destination?.state === "waiting") return ["等待重试", "wait"];
+  if (report.pending) return ["有待传文件", "blue"];
+  return ["账本无待传", "ok"];
+}
+
+function ledgerTime(data) {
+  return data.ledger_at ? `${data.stale || state.statusFailed ? "上次账本统计" : "账本统计于"} ${date(data.ledger_at)}` : "等待首次账本统计";
+}
+
+function renderDestinations(data) {
+  $('ledger-time').textContent = ledgerTime(data);
+  replaceStable($('destinations'), ...data.destinations.map(dest => {
+    const report = data.ledger?.destinations[dest.name];
+    const row = node("tr"), identity = node("td"), status = node("td");
+    identity.append(routeLink(dest.name, destinationHref(dest.name)));
+    status.dataset.label = "状态";
+    status.append(tag(...destinationStatus(data, report)));
+    row.append(identity, status);
+    for (const [label, key] of [["待传", "pending"], ["停止重试", "retry_stopped"]]) {
+      const cell = node("td", count(report?.[key]));
+      cell.dataset.label = label;
+      row.append(cell);
+    }
     return row;
   }));
 }
+
+function renderDestinationPage() {
+  const target = $('destination-content'), data = state.snapshot, name = state.route.name;
+  if (!data) {
+    replaceStable(target, node("p", state.statusFailed ? "无法读取目的地，请刷新状态。" : "正在读取目的地…", "empty"));
+    return;
+  }
+  const selected = name ? data.destinations.find(dest => dest.name === name) : null;
+  if (name && !selected) {
+    const empty = node("div", null, "empty");
+    empty.append(node("p", "目的地不存在，可能已在 NAS 上更改。"), routeLink("返回目的地列表", "#destinations"));
+    replaceStable(target, empty);
+    return;
+  }
+  const list = node("div", null, "destination-list");
+  for (const dest of selected ? [selected] : data.destinations) {
+    const report = data.ledger?.destinations[dest.name], card = node("article", null, "destination-card");
+    const heading = node("div", null, "destination-heading"), title = node("h2");
+    if (selected) title.textContent = dest.name;
+    else title.append(routeLink(dest.name, destinationHref(dest.name)));
+    heading.append(title, tag(...destinationStatus(data, report)));
+    if (data.rotation.scheduled_destination === dest.name) heading.append(tag("今日目标", "blue"));
+    card.append(heading);
+    if (report?.retry_destination?.reason) card.append(node("p", reasonText(report.retry_destination.reason), "muted"));
+    if (report?.next_retry_at) card.append(node("p", `可重试于 ${date(report.next_retry_at)}`, "muted"));
+    const metrics = node("div", null, "destination-metrics run-metrics");
+    for (const [label, key] of [["已备份", "ok"], ["待传", "pending"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"], ...(selected ? [["待删远端", "deletable"], ["已删除", "deleted"]] : [])]) {
+      const metric = node("div", null, "run-metric");
+      metric.append(node("span", label), node("strong", count(report?.[key])));
+      metrics.append(metric);
+    }
+    card.append(metrics);
+    if (selected) {
+      const roots = new Map(data.sources.map(source => [source.name, source.root]));
+      const mapping = node("section", null, "run-section");
+      mapping.append(node("h3", "路径映射"));
+      for (const entry of dest.maps) mapping.append(node("p", `${roots.get(entry.source) || entry.source} → ${dest.remote}:${entry.remote_base}`, "mapping-line"));
+      mapping.append(node("p", dest.missing_policy === "delete" ? "镜像删除：本地文件删除后，符合条件的远端副本也会删除。" : "保留远端：删除本地文件不会删除远端副本。", "small muted"));
+      card.append(mapping);
+      const effective = data.effective?.destinations.find(value => value.name === dest.name);
+      if (effective) {
+        const limits = node("section", null, "run-section");
+        limits.append(node("h3", "已保存的传输限制"));
+        for (const [key, label] of effectiveLabels) {
+          const row = node("div", null, "effective-row");
+          row.append(node("span", label), node("code", effective[key] ?? "—"), tag(effective.overrides.includes(key) ? "独立设置" : "继承全局"));
+          limits.append(row);
+        }
+        limits.append(routeLink("前往传输设置", "#settings/general"));
+        card.append(limits);
+      }
+      card.append(routeLink("查看此目的地的运行记录", historyHref({destination: dest.name, command: "all", result: "all"})));
+    }
+    list.append(card);
+  }
+  replaceStable(target, ...(selected ? [routeLink("返回目的地列表", "#destinations")] : []), node("p", ledgerTime(data), "muted small"), list);
+}
+
+const runDestinations = run => [...new Set([...Object.keys(run.destinations || {}), ...(run.activity?.destinations || [])])];
+
 function renderRuns(target, runs) {
-  if (!runs.length) {target.replaceChildren(node("div", "暂无符合条件的运行记录", "empty")); return;}
-  target.replaceChildren(...runs.map(run => {
-    const [label, cls] = runStatus(run); const row = node("div", null, "run-row"); row.tabIndex = 0; row.setAttribute("role", "button");
+  if (!runs.length) {replaceStable(target, node("p", state.snapshot ? "暂无符合条件的运行记录" : "尚未读取到运行记录", "empty")); return;}
+  replaceStable(target, ...runs.map(run => {
+    const [label, cls] = runStatus(run);
+    const row = routeLink("", runHref(run.id), "run-row", `run:${run.id}`);
     const info = node("div", commandNames[run.command] || run.command || "任务"); info.append(node("small", date(run.started_at)));
-    const dests = Object.entries(run.destinations || {}); const names = dests.map(([name]) => name).join("、") || (run.activity?.destinations || []).join("、") || "—";
+    const dests = Object.entries(run.destinations || {}), names = runDestinations(run).join("、") || "—";
     const uploaded = dests.reduce((n, [, d]) => n + (d.uploaded || 0), 0);
     const failed = dests.reduce((n, [, d]) => n + (d.failed || 0), 0);
     const deleted = dests.reduce((n, [, d]) => n + (d.deleted || 0), 0);
@@ -125,16 +300,40 @@ function renderRuns(target, runs) {
     detail.append(node("small", `上传 ${count(uploaded)} 个文件${failed ? ` · 失败 ${count(failed)}` : ""}${deleted ? ` · 删除 ${count(deleted)}` : ""}`));
     const transfer = node("div", bytes(dests.reduce((n, [, d]) => n + (d.bytes || 0), 0)), "run-transfer value"); transfer.append(node("small", run.elapsed != null ? `${Math.round(run.elapsed)} 秒` : "尚无结束摘要"));
     row.setAttribute("aria-label", `${commandNames[run.command] || run.command || "任务"}，${label}，开始于 ${date(run.started_at)}。打开运行详情`);
-    row.setAttribute("aria-haspopup", "dialog");
-    row.append(node("span", cls === "ok" ? "✓" : cls === "blue" ? "…" : "!", `run-icon ${cls}`), info, detail, transfer, tag(label, cls));
-    row.addEventListener("click", () => openRun(run.id)); row.addEventListener("keydown", e => {if (e.key === "Enter" || e.key === " ") {e.preventDefault(); openRun(run.id);}});
+    const icon = node("span", cls === "ok" ? "✓" : cls === "blue" ? "…" : "!", `run-icon ${cls}`);
+    icon.setAttribute("aria-hidden", "true");
+    row.append(icon, info, detail, transfer, tag(label, cls));
     return row;
   }));
 }
+
+function historyHref(filters) {
+  const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== "all")).toString();
+  return query ? `#history?${query}` : "#history";
+}
+
+function filterOptions(select, options, selected, allLabel) {
+  const choices = new Map(options);
+  if (selected !== "all" && !choices.has(selected)) choices.set(selected, selected);
+  const entries = [["all", allLabel], ...choices].map(([key, label]) => new Option(label, key));
+  replaceStable(select, ...entries);
+  if (select.value !== selected) select.value = selected;
+}
+
 function renderHistory() {
-  const runs = state.snapshot?.history || [], filter = $('history-filter').value;
-  renderRuns($('all-runs'), runs.filter(r => filter === "all" || (filter === "ok" ? r.status === "ok" : r.status !== "ok")));
-  renderRuns($('recent-runs'), runs.slice(0, 4));
+  const data = state.snapshot, runs = data?.history || [], filters = state.filters;
+  const destinations = new Set([...(data?.destinations || []).map(dest => dest.name), ...runs.flatMap(runDestinations)]);
+  filterOptions($('history-destination'), [...destinations].map(name => [name, name]), filters.destination, "全部目的地");
+  filterOptions($('history-command'), Object.entries(commandNames), filters.command, "全部任务类型");
+  $('history-filter').value = filters.result;
+  renderRuns($('all-runs'), runs.filter(run => {
+    if (filters.destination !== "all" && !runDestinations(run).includes(filters.destination)) return false;
+    if (filters.command !== "all" && run.command !== filters.command) return false;
+    if (filters.result === "attention") return runStatus(run)[1] === "bad";
+    if (filters.result === "running") return isCurrent(run);
+    return filters.result === "all" || run.status === filters.result;
+  }));
+  renderRuns($('recent-runs'), runs.filter(run => run.command === "run").slice(0, 4));
 }
 const runMetricLabels = {
   planned: "计划", planned_bytes: "计划字节", uploaded: "已上传", bytes: "传输计数", deletable: "计划删除",
@@ -194,39 +393,57 @@ function appendSourceSummary(container, sources) {
   }
   container.append(list);
 }
-async function openRun(id, eventPage = 1) {
-  state.dialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  $('run-dialog').setAttribute("aria-busy", "true");
-  $('run-dialog').showModal(); $('run-detail').replaceChildren(node("p", "正在读取…", "muted"));
-  try {
-    const detail = await api(`/api/runs/${encodeURIComponent(id)}?event_page=${encodeURIComponent(eventPage)}`), s = detail.summary;
-    $('detail-title').textContent = `${commandNames[s.command] || detail.activity.command || "任务"} · ${date(s.started_at || detail.activity.started_at)}`;
-    const body = $('run-detail'); body.replaceChildren();
+function renderRunDetails(detail) {
+  const body = $('run-detail'), summary = detail.summary, activity = detail.activity;
+  const command = summary.command || activity.command;
+  $('detail-title').textContent = `${commandNames[command] || command || "任务"} · ${date(summary.started_at || activity.started_at)}`;
+  body.replaceChildren();
+  const result = node("section", null, "run-result");
+  result.append(node("h3", "结果与建议"));
+  const current = state.snapshot?.busy && state.snapshot.current?.id === detail.id;
+  const status = summary.status || (current ? "running" : "");
+  const nextSteps = {
+    budget_exhausted: "本次达到预算，未处理的文件留待后续任务。",
+    paused: "核对受影响的源目录和变更报告，再从 NAS 决定是否批准。",
+    failed: "查看下方目的地的错误明细，先处理失败原因。",
+    interrupted: "检查 NAS 上的任务日志，确认中断原因。",
+    running: "任务尚未结束，最新阶段可在总览查看。"
+  };
     const results = node("div", null, "detail-grid");
-    for (const [label, value] of [["结果", resultNames[s.status] || "尚未结束"], ["退出码", s.exit_code ?? "—"], ["运行时长", s.elapsed == null ? "—" : `${Math.round(s.elapsed)} 秒`], ["Run ID", s.run_id ?? "—"]]) {
+    for (const [label, value] of [["结果", resultNames[status] || "无结束摘要"], ["退出码", summary.exit_code ?? "—"], ["运行时长", summary.elapsed == null ? "—" : `${Math.round(summary.elapsed)} 秒`], ["运行编号", summary.run_id || detail.id]]) {
       const item = node("div"); item.append(node("span", label), node("strong", value)); results.append(item);
     }
-    body.append(results);
+    result.append(results);
+    if (nextSteps[status]) result.append(node("p", nextSteps[status]));
+    for (const message of [summary.error, ...(summary.warnings || []), ...(summary.change_guard?.reasons || [])].filter(Boolean)) {
+      result.append(node("p", message, "notice"));
+    }
+    body.append(result);
 
     const overview = node("section", null, "run-section");
-    overview.append(node("h3", "运行摘要"), runMetricGrid(s));
-    if (s.rotation?.selected_destinations?.length) overview.append(node("p", `本次目的地：${s.rotation.selected_destinations.join("、")}`, "small muted"));
-    body.append(overview);
+    const grid = runMetricGrid(summary), selected = summary.rotation?.selected_destinations || activity.destinations;
+    if (grid.childElementCount || selected?.length) {
+      overview.append(node("h3", "运行摘要"), grid);
+      if (selected?.length) overview.append(node("p", `本次目的地：${selected.join("、")}`, "small muted"));
+      body.append(overview);
+    }
 
-    if (Object.keys(s.sources || {}).length) {
+    if (Object.keys(summary.sources || {}).length) {
       const scan = node("section", null, "run-section");
       scan.append(node("h3", "扫描明细"));
-      appendSourceSummary(scan, s.sources);
+      appendSourceSummary(scan, summary.sources);
       body.append(scan);
     }
 
-    for (const [name, dest] of Object.entries(s.destinations || {})) {
+    for (const [name, dest] of Object.entries(summary.destinations || {})) {
       const card = node("section", null, "run-dest");
       const head = node("div", null, "run-dest-head");
-      head.append(node("h3", name));
+      const heading = node("h3");
+      heading.append(routeLink(name, destinationHref(name)));
+      head.append(heading);
       if (dest.blocked) head.append(tag("已阻止", "bad"));
-      if (dest.paused) head.append(tag("异常暂停", "bad"));
-      if (dest.budget_exhausted) head.append(tag("预算耗尽", "wait"));
+      if (dest.paused) head.append(tag("保护暂停", "bad"));
+      if (dest.budget_exhausted) head.append(tag("达到预算", "wait"));
       if (dest.retry_destination?.state && dest.retry_destination.state !== "ready") head.append(tag(`重试 ${dest.retry_destination.state}`, "wait"));
       card.append(head, runMetricGrid(dest));
       if (dest.next_retry_at) card.append(node("p", `下次重试：${date(dest.next_retry_at)}`, "small muted"));
@@ -251,123 +468,346 @@ async function openRun(id, eventPage = 1) {
       body.append(card);
     }
 
-    if (Object.keys(s.change_guard?.sources || {}).length) {
+    if (Object.keys(summary.change_guard?.sources || {}).length) {
       const guard = node("section", null, "run-section");
       guard.append(node("h3", "异常变更保护"));
-      appendSourceSummary(guard, s.change_guard.sources);
+      appendSourceSummary(guard, summary.change_guard.sources);
       body.append(guard);
     }
-    for (const message of [s.error, ...(s.warnings || []), ...(s.change_guard?.reasons || [])].filter(Boolean)) body.append(node("p", message, "notice"));
-    const eventsSection = node("section", null, "run-section run-events");
-    eventsSection.append(node("h3", "文件事件"));
-    const eventTotal = Number(detail.event_total || 0), eventPageNumber = Number(detail.event_page || 1), eventPages = Number(detail.event_pages || 1);
-    const eventNote = `共 ${count(eventTotal)} 条 · 第 ${eventPageNumber} / ${eventPages} 页（最新在前）${detail.event_truncated ? " · 早期事件已截断" : ""}`;
-    eventsSection.append(node("p", eventNote, "small muted"));
-    if (eventPages > 1) {
-      const pager = node("div", null, "event-pager");
-      const newer = node("button", "较新");
-      newer.type = "button"; newer.disabled = !detail.event_has_newer;
-      newer.addEventListener("click", () => openRun(id, eventPageNumber - 1));
-      const older = node("button", "更早");
-      older.type = "button"; older.disabled = !detail.event_has_older;
-      older.addEventListener("click", () => openRun(id, eventPageNumber + 1));
-      pager.append(newer, older); eventsSection.append(pager);
-    }
-    if (!detail.events.length) eventsSection.append(node("p", "没有可显示的文件事件。任务可能没有待传文件，或尚未进入上传阶段。", "empty"));
-    for (const event of detail.events) {
-      const item = node("div", null, "event");
-      item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("span", ` ${event.path}`), node("small", date(event.time)));
-      eventsSection.append(item);
-    }
-    eventsSection.append(node("p", detail.note, "small muted"));
-    body.append(eventsSection);
-    if (eventPage > 1) requestAnimationFrame(() => eventsSection.scrollIntoView({block: "start"}));
-  } catch (error) {$('run-detail').replaceChildren(node("p", error.message, "error"));}
-  finally {$('run-dialog').setAttribute("aria-busy", "false"); if ($('run-dialog').open) $('close-dialog').focus({preventScroll: true});}
+  const section = node("section", null, "run-section run-events");
+  const note = node("p", "", "muted small"), events = node("div", null, "run-event-list");
+  note.setAttribute("role", "status");
+  const pager = node("div", null, "event-pager");
+  const newer = node("button", "较新"), older = node("button", "更早");
+  for (const [button, delta] of [[newer, -1], [older, 1]]) {
+    button.type = "button";
+    button.addEventListener("click", () => {
+      if (button.getAttribute("aria-disabled") !== "true") location.hash = runHref(detail.id, state.runView.page + delta);
+    });
+  }
+  pager.append(newer, older);
+  section.append(node("h3", "文件事件"), note, pager, events);
+  body.append(section);
+  state.runView = {id: detail.id, page: 1, section, note, pager, events, newer, older};
 }
 
-function schedule() {clearTimeout(state.timer); if (state.authenticated && $('auto-refresh').checked && !document.hidden) state.timer = setTimeout(refresh, state.refreshSeconds * 1000);}
+function renderRunEvents(detail) {
+  const view = state.runView;
+  view.page = detail.event_page;
+  view.note.textContent = `共 ${count(detail.event_total)} 条 · 第 ${detail.event_page} / ${detail.event_pages} 页${detail.event_truncated ? " · 早期事件已截断" : ""}`;
+  view.pager.hidden = detail.event_pages <= 1;
+  view.newer.setAttribute("aria-disabled", String(!detail.event_has_newer));
+  view.older.setAttribute("aria-disabled", String(!detail.event_has_older));
+  const entries = detail.events.map(event => {
+    const item = node("div", null, "event");
+    item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("span", ` ${event.path}`), node("small", date(event.time)));
+    return item;
+  });
+  if (!entries.length) entries.push(node("p", "没有可显示的文件事件，任务可能还未上传文件。", "empty"));
+  view.events.replaceChildren(...entries);
+}
+
+async function loadRun(id, page) {
+  const request = ++state.runRequest, epoch = state.authEpoch;
+  const sameRun = state.runView?.id === id, body = $('run-detail');
+  if (!sameRun) {
+    state.runView = null;
+    $('detail-title').textContent = "正在读取运行记录…";
+    body.replaceChildren();
+  }
+  const busy = state.runView?.section || body;
+  busy.setAttribute("aria-busy", "true");
+  try {
+    const detail = await api(`/api/runs/${encodeURIComponent(id)}?event_page=${page}`);
+    if (request !== state.runRequest || epoch !== state.authEpoch) return;
+    if (!state.runView) renderRunDetails(detail);
+    renderRunEvents(detail);
+  } catch (error) {
+    if (request !== state.runRequest || epoch !== state.authEpoch) return;
+    if (state.runView) {
+      state.runView.note.textContent = `${error.message} 当前事件未更新。`;
+      history.replaceState(null, "", runHref(id, state.runView.page));
+      state.route.eventPage = state.runView.page;
+    } else {
+      $('detail-title').textContent = "无法读取运行记录";
+      const retry = node("button", "重新读取");
+      retry.type = "button";
+      retry.onclick = () => loadRun(id, page);
+      body.replaceChildren(node("p", error.message, "notice"), retry);
+    }
+  } finally {
+    if (request === state.runRequest) busy.setAttribute("aria-busy", "false");
+  }
+}
+
+function schedule() {
+  clearTimeout(state.timer);
+  if (state.authenticated && $('auto-refresh').checked && !document.hidden) state.timer = setTimeout(refresh, state.refreshSeconds * 1000);
+}
+
 async function refresh() {
   if (state.fetching || !state.authenticated || document.hidden) {schedule(); return;}
-  state.fetching = true; $('refresh').disabled = true; $('refresh').setAttribute("aria-busy", "true");
+  const epoch = state.authEpoch;
+  state.fetching = true;
+  $('refresh').setAttribute("aria-busy", "true");
   try {
-    const data = await api('/api/status'); state.snapshot = data; state.busy = data.busy; state.refreshSeconds = Number(data.refresh_seconds) || 15;
-    $('today').textContent = `${data.rotation.date || new Date().toLocaleDateString("sv-SE")} · NAS 备份`;
+    const data = await api('/api/status');
+    if (epoch !== state.authEpoch) return;
+    state.snapshot = data;
+    state.statusFailed = false;
+    state.busy = data.busy;
+    state.refreshSeconds = Number(data.refresh_seconds) || 15;
+    setServiceStatus("服务可用", "ok");
+    $('today').textContent = data.rotation.date || new Date(data.now * 1000).toLocaleDateString("zh-CN");
     renderMetrics(data); renderRotation(data); renderActivity(data); renderDestinations(data); renderHistory();
+    if (state.route.page === "destinations") renderDestinationPage();
     if (data.note) notice(data.note);
     else if (data.stale && data.busy) notice("任务正在运行，账本统计保留上次结果；当前阶段和传输信息继续更新。");
+    else if (data.stale && data.ledger_at) notice("账本有变化，当前仍显示上次统计。");
     else notice("");
-    $('updated').textContent = `页面更新于 ${date(data.now)}`;
-    if (state.config) updateSaveState();
-  } catch (error) {notice(`${error.message}。页面保留上次结果，请稍后刷新。`);}
-  finally {state.fetching = false; $('refresh').disabled = false; $('refresh').setAttribute("aria-busy", "false"); schedule();}
+    $('updated').textContent = `状态读取于 ${date(data.now)}`;
+    updateSaveState();
+  } catch (error) {
+    if (epoch !== state.authEpoch) return;
+    state.statusFailed = true;
+    setServiceStatus(error.status ? "状态读取失败" : "连接失败", "bad");
+    notice(state.snapshot ? `${error.message} 保留上次状态，请稍后刷新。` : error.message);
+    if (state.snapshot) {
+      $('ledger-time').textContent = ledgerTime(state.snapshot);
+      $('updated').textContent = `上次成功读取 ${date(state.snapshot.now)}`;
+    } else {
+      $('today-destination').textContent = "未读取";
+      $('today-note').textContent = "请检查服务后刷新状态";
+      $('activity').replaceChildren(node("h2", "暂时无法读取任务状态"));
+    }
+    if (state.route.page === "destinations") renderDestinationPage();
+  } finally {
+    if (epoch === state.authEpoch) {
+      state.fetching = false;
+      $('refresh').setAttribute("aria-busy", "false");
+      schedule();
+    }
+  }
 }
 const fields = {
-  general: {title: "限速与单次预算", fields: [["bwlimit", "上传限速（全局默认）", "text", "例如 20M；目的地有独立限速时以目的地为准"], ["max_transfer", "传输预算（全局默认）", "text", "例如 2G；包含失败重传计数"], ["max_duration", "运行时长（全局默认）", "text", "例如 4h；包含重试等待"], ["timeout", "HTTP 超时（全局默认）", "text", "例如 30m；目的地有独立超时时以目的地为准"], ["tpslimit", "每秒请求数", "number"], ["batch_size", "每批文件数", "integer"], ["max_file_size", "单文件上限", "optional", "留空表示不限制"], ["low_level_retries", "rclone 低层重试", "integer", "启用递增重试时建议设为 1"]]},
+  general: {title: "全局传输设置", fields: [["bwlimit", "上传限速", "text", "例如 20M；可按目的地覆盖"], ["max_transfer", "传输预算", "text", "例如 2G；包含失败重传计数"], ["max_duration", "运行时长", "text", "例如 4h；包含重试等待"], ["timeout", "HTTP 超时", "text", "例如 30m"], ["contimeout", "连接超时", "text", "例如 30s"], ["tpslimit", "每秒请求数", "number"], ["batch_size", "每批文件数", "integer"], ["max_file_size", "单文件上限", "optional", "留空表示不限制"], ["low_level_retries", "rclone 低层重试", "integer", "启用递增重试时建议设为 1"]]},
   retry: {title: "失败重试", fields: [["enabled", "启用递增重试", "boolean"], ["max_attempts", "最多尝试次数", "integer", "包含首次尝试"], ["initial_delay", "首次等待", "text"], ["max_delay", "最长基础等待", "text"], ["multiplier", "等待增长倍数", "number"], ["jitter", "随机延时比例", "number", "0.2 表示额外增加最多 20%"], ["wait_in_run", "本次任务内等待", "boolean"]]},
   rotation: {title: "每日轮换", fields: [["enabled", "启用轮换", "boolean"], ["start_date", "首个目的地起始日", "date"], ["utc_offset", "固定 UTC 时差", "text"], ["destinations", "轮换顺序", "order", "上下调整顺序，保存后按起始日期重新计算"]]},
   change_guard: {title: "异常变更保护", fields: [["enabled", "启用异常检查", "boolean"], ["max_affected_files", "修改或消失数上限", "integer"], ["max_affected_ratio", "受影响比例上限", "number", "0.1 表示 10%"], ["min_affected_files", "比例检查最小文件数", "integer"]]}
 };
-function updateSaveState() {
-  const busy = state.busy, readonly = state.config?.readonly;
-  $('settings-form').setAttribute("aria-busy", state.saving ? "true" : "false");
-  $('settings-fields').querySelectorAll('fieldset').forEach(group => {group.disabled = state.saving;});
-  $('reload-config').disabled = state.saving;
-  $('save-config').disabled = state.saving || !!busy || !!readonly || !state.dirty;
-  $('settings-state').textContent = state.saving ? "正在保存配置…" : readonly ? "当前服务为只读模式" : busy ? "任务正在运行，结束后可以保存" : state.saveError || (state.dirty ? "有未保存的修改" : "配置已载入");
-  $('settings-state').classList.toggle('error', !!state.saveError && !readonly && !busy);
+const effectiveLabels = [["bwlimit", "上传限速"], ["max_transfer", "传输预算"], ["max_duration", "运行时长"], ["timeout", "HTTP 超时"], ["contimeout", "连接超时"]];
+const settingsPanel = section => ["retry", "change_guard"].includes(section) ? "protection" : section;
+
+function setConfigFeedback(text, error = false) {
+  state.configFeedback = text;
+  state.configError = error;
+  updateSaveState();
 }
-async function loadConfig() {
-  if (state.saving) return;
-  if (state.dirty && !confirm("重新载入将丢弃当前未保存的修改，继续吗？")) return;
-  try {
-    const config = await api('/api/config'); state.config = config; state.busy = config.busy; state.dirty = false; state.saveError = '';
-    $('settings-loading').hidden = true; $('settings-form').hidden = false;
-    $('settings-fields').replaceChildren();
-    for (const [section, spec] of Object.entries(fields)) {
-      const group = node("fieldset"); group.append(node("legend", spec.title));
-      for (const [key, label, type, hint] of spec.fields) {
-        const field = node("div", null, "field"), id = `${section}-${key}`, title = node(type === "order" ? "span" : "label", label);
-        if (type === "order") title.id = `${id}-label`; else title.htmlFor = id;
-        let input;
-        if (type === "order") {
-          input = node("div"); input.id = id; input.setAttribute("role", "group"); input.setAttribute("aria-labelledby", title.id);
-          const draw = () => {
-            const order = state.config.settings.rotation.destinations;
-            input.replaceChildren(...order.map((name, i) => {
-              const line = node("div", null, "order-item"); line.append(node("span", name));
-              for (const [text, delta] of [["↑", -1], ["↓", 1]]) {
-                const b = node("button", text); b.type = "button";
-                b.setAttribute("aria-label", `${name}${delta < 0 ? "上移" : "下移"}`);
-                b.disabled = config.readonly || i + delta < 0 || i + delta >= order.length;
-                b.onclick = () => {
-                  // Each save replaces config with the response. Reorder the
-                  // current array so a second edit is included in the next save.
-                  const current = state.config.settings.rotation.destinations;
-                  [current[i], current[i + delta]] = [current[i + delta], current[i]];
-                  state.dirty = true; draw(); updateSaveState();
-                };
-                line.append(b);
-              }
-              return line;
-            }));
-          };
+
+function updateSaveState() {
+  const {config, busy, loadingConfig, loadingReview, saving, dirty} = state, readonly = config?.readonly;
+  $('settings-form').setAttribute("aria-busy", state.saving ? "true" : "false");
+  const unavailable = !config || saving || loadingConfig || loadingReview;
+  const canWrite = !unavailable && !busy && !readonly;
+  $('settings-form').querySelectorAll('fieldset').forEach(group => {group.disabled = saving || loadingConfig || !!readonly;});
+  $('reload-config').disabled = saving || loadingConfig || loadingReview;
+  $('save-config').disabled = !canWrite || !dirty;
+  $('rollback-config').disabled = !canWrite || dirty || !config?.rollback_available;
+  $('rollback-config').title = config?.rollback_available ? "先核对要恢复的配置" : "没有可恢复的配置";
+  $('confirm-config-review').disabled = !canWrite;
+  $('cancel-config-review').disabled = saving;
+  const feedback = saving ? "正在保存配置…" : loadingConfig ? "正在读取配置…" : loadingReview ? "正在读取上一版本…"
+    : readonly ? "当前服务为只读模式" : state.configFeedback || (busy ? "任务正在运行，结束后可刷新状态再保存" : dirty ? "有未保存的修改" : "没有未保存的修改");
+  if ($('settings-state').textContent !== feedback) $('settings-state').textContent = feedback;
+  $('settings-state').classList.toggle("error", state.configError && !unavailable);
+}
+
+function markDirty(event) {
+  event?.target.removeAttribute("aria-invalid");
+  state.dirty = true;
+  updateLimitFields();
+  setConfigFeedback("");
+}
+
+function rotationOrder(id, labelId) {
+  const control = node("div");
+  control.id = id;
+  control.setAttribute("role", "group");
+  control.setAttribute("aria-labelledby", labelId);
+  const draw = () => {
+    control.replaceChildren(...state.order.map((name, index) => {
+      const line = node("div", null, "order-item");
+      line.append(node("span", name));
+      for (const [text, delta] of [["↑", -1], ["↓", 1]]) {
+        const next = index + delta, button = node("button", text);
+        button.type = "button";
+        button.dataset.destination = name;
+        button.dataset.direction = String(delta);
+        button.setAttribute("aria-label", `${name}${delta < 0 ? "上移" : "下移"}`);
+        button.disabled = next < 0 || next >= state.order.length;
+        button.onclick = () => {
+          [state.order[index], state.order[next]] = [state.order[next], state.order[index]];
           draw();
-        } else {
-          input = node("input"); input.id = id; input.dataset.section = section; input.dataset.key = key; input.dataset.valueType = type;
-          input.type = type === "boolean" ? "checkbox" : ["number", "integer"].includes(type) ? "number" : type === "date" ? "date" : "text";
-          if (input.type === "number") input.step = type === "integer" ? "1" : "any";
-          if (type === "boolean") input.checked = config.settings[section][key]; else input.value = config.settings[section][key] ?? "";
-          if (!["boolean", "optional", "date"].includes(type)) input.required = true;
-          input.disabled = config.readonly;
-          const markDirty = () => {state.dirty = true; state.saveError = ''; updateSaveState();};
-          input.addEventListener("input", markDirty);
-          input.addEventListener("change", markDirty);
-        }
-        field.append(title, input); if (hint) field.append(node("small", hint)); group.append(field);
+          const controls = [...control.querySelectorAll("button:not(:disabled)")].filter(item => item.dataset.destination === name);
+          (controls.find(item => item.dataset.direction === String(delta)) || controls[0])?.focus();
+          markDirty();
+        };
+        line.append(button);
       }
-      $('settings-fields').append(group);
+      return line;
+    }));
+  };
+  draw();
+  return control;
+}
+
+function settingField(section, values, [key, label, type, hint]) {
+  const field = node("div", null, "field"), id = `${section}-${key}`;
+  const title = node(type === "order" ? "span" : "label", label);
+  let input;
+  if (type === "order") {
+    title.id = `${id}-label`;
+    input = rotationOrder(id, title.id);
+  } else {
+    title.htmlFor = id;
+    input = node("input");
+    input.id = id;
+    Object.assign(input.dataset, {section, key, valueType: type});
+    input.type = type === "boolean" ? "checkbox" : ["number", "integer"].includes(type) ? "number" : type === "date" ? "date" : "text";
+    if (input.type === "number") input.step = type === "integer" ? "1" : "any";
+    if (type === "boolean") input.checked = values[key];
+    else input.value = values[key] ?? "";
+    input.required = !["boolean", "optional", "date"].includes(type);
+    input.addEventListener("input", markDirty);
+  }
+  field.append(title, input);
+  if (hint) {
+    const helper = node("small", hint);
+    helper.id = `${id}-hint`;
+    input.setAttribute("aria-describedby", helper.id);
+    field.append(helper);
+  }
+  return field;
+}
+
+function destinationLimitEditor(config) {
+  state.limitFields = [];
+  const section = $('destination-limits');
+  const heading = node("div", null, "section-title");
+  heading.append(node("h2", "目的地独立限额"));
+  section.replaceChildren(heading, node("p", "未覆盖的值继承全局。传输预算和时长同时受全局及目的地上限约束。", "muted section-note"));
+  for (const [index, dest] of config.destinations.entries()) {
+    const group = node("details", null, "destination-limit"), summary = node("summary", dest.name);
+    const controls = node("fieldset");
+    controls.setAttribute("aria-label", `${dest.name} 的独立限额`);
+    const countLabel = tag("");
+    summary.append(countLabel);
+    group.append(summary, controls);
+    for (const [key, label] of effectiveLabels) {
+      const row = node("div", null, "limit-row"), title = node("label", label);
+      const mode = node("select"), input = node("input"), current = node("small");
+      mode.id = `limit-mode-${index}-${key}`;
+      input.id = `limit-value-${index}-${key}`;
+      current.id = `limit-hint-${index}-${key}`;
+      title.htmlFor = mode.id;
+      mode.setAttribute("aria-label", `${dest.name} ${label}方式`);
+      input.setAttribute("aria-label", `${dest.name} ${label}独立值`);
+      input.setAttribute("aria-describedby", current.id);
+      mode.append(new Option("继承全局", "inherit"), new Option("独立设置", "override"));
+      mode.value = dest[key] == null ? "inherit" : "override";
+      input.value = dest[key] ?? "";
+      input.required = true;
+      mode.addEventListener("change", event => {
+        if (mode.value === "override" && !input.value) input.value = $(`general-${key}`).value;
+        input.removeAttribute("aria-invalid");
+        markDirty(event);
+      });
+      input.addEventListener("input", markDirty);
+      row.append(title, mode, input, current);
+      controls.append(row);
+      state.limitFields.push({name: dest.name, key, mode, input, current, countLabel});
     }
+    section.append(group);
+  }
+  updateLimitFields();
+}
+
+function updateLimitFields() {
+  const counts = new Map();
+  for (const field of state.limitFields) {
+    const inherits = field.mode.value === "inherit", global = $(`general-${field.key}`).value.trim();
+    field.input.disabled = inherits;
+    field.input.placeholder = inherits ? global : "输入独立值";
+    field.current.textContent = inherits ? `继承全局：${global || "—"}` : `全局默认：${global || "—"}`;
+    counts.set(field.countLabel, (counts.get(field.countLabel) || 0) + Number(!inherits));
+  }
+  for (const [element, total] of counts) element.textContent = total ? `${total} 项独立设置` : "全部继承";
+}
+
+function applySettingsGroup() {
+  const group = state.route.group || "general";
+  $('settings-nav').querySelectorAll("[data-settings-nav]").forEach(link => {
+    if (link.dataset.settingsNav === group) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  $('settings').querySelectorAll("[data-settings-panel]").forEach(section => {
+    section.hidden = !state.config || section.dataset.settingsPanel !== group;
+  });
+}
+
+function renderConfig(config) {
+  state.config = config;
+  state.busy = config.busy;
+  state.dirty = false;
+  state.order = [...config.settings.rotation.destinations];
+  $('settings-fields').replaceChildren(...Object.entries(fields).map(([section, spec]) => {
+    const group = node("fieldset");
+    group.dataset.settingsPanel = settingsPanel(section);
+    group.append(node("legend", spec.title), ...spec.fields.map(field => settingField(section, config.settings[section], field)));
+    return group;
+  }));
+  destinationLimitEditor(config);
+  renderConfigRules(config);
+  renderEffectiveConfig(config);
+  $('settings-loading').hidden = $('settings-retry').hidden = true;
+  $('settings-form').hidden = false;
+  applySettingsGroup();
+}
+
+async function loadConfig() {
+  if (state.saving || state.loadingConfig || state.loadingReview) return;
+  if (state.dirty && !confirm("重新载入会丢弃当前未保存的修改。继续吗？")) return;
+  const epoch = state.authEpoch;
+  state.loadingConfig = true;
+  $('settings-retry').hidden = true;
+  if (!state.config) {
+    $('settings-form').hidden = true;
+    $('settings-loading').hidden = false;
+    $('settings-loading').textContent = "正在读取配置…";
+  }
+  updateSaveState();
+  try {
+    const config = await api('/api/config');
+    if (epoch !== state.authEpoch) return;
+    state.configError = false;
+    state.configFeedback = "";
+    renderConfig(config);
+  } catch (error) {
+    if (epoch !== state.authEpoch) return;
+    if (state.config) setConfigFeedback(error.message, true);
+    else {
+      $('settings-loading').textContent = error.message;
+      $('settings-retry').hidden = false;
+    }
+  } finally {
+    if (epoch === state.authEpoch) {
+      state.loadingConfig = false;
+      updateSaveState();
+    }
+  }
+}
+
+function renderConfigRules(config) {
     const roots = Object.fromEntries(config.sources.map(s => [s.name, s.root]));
     $('source-filter-section').hidden = false;
     $('source-filters').replaceChildren(...config.sources.map(source => {
@@ -417,15 +857,11 @@ async function loadConfig() {
       if (limits.length) item.append(node("div", limits.join("；"), "mapping-line"));
       return item;
     }));
-    renderEffectiveConfig(config);
-    updateSaveState();
-  } catch (error) {notice(error.message); $('settings-loading').textContent = "配置读取失败，请点击重新载入或刷新页面。";}
 }
-const effectiveLabels = [["bwlimit", "上传限速"], ["max_transfer", "传输预算"], ["max_duration", "运行时长"], ["timeout", "HTTP 超时"], ["contimeout", "连接超时"]];
+
 function renderEffectiveConfig(config) {
   const effective = config.effective;
-  if (!effective) {$('effective-config-section').hidden = true; return;}
-  $('effective-config-section').hidden = false;
+  if (!effective) return;
   const labels = Object.fromEntries(effectiveLabels);
   const global = effective.general || {};
   const summary = node("div", null, "effective-global");
@@ -452,39 +888,320 @@ function renderEffectiveConfig(config) {
   }
   $('effective-config').replaceChildren(summary, grid);
 }
-async function changeTab(tab) {
-  state.tab = tab;
-  for (const name of ["overview", "history", "settings"]) $(name).hidden = name !== tab;
-  for (const button of document.querySelectorAll('[data-tab]')) {const active = button.dataset.tab === tab; button.classList.toggle('active', active); if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');}
-  $('page-title').textContent = {overview: "备份概览", history: "运行记录", settings: "配置"}[tab];
-  if (window.location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
-  if (tab === 'settings' && !state.config) await loadConfig();
-  const activeButton = document.querySelector(`[data-tab="${tab}"]`);
-  if (activeButton && document.activeElement?.closest?.('[data-tab]')) activeButton.focus({preventScroll: true});
+function validateField(input, group) {
+  input.setAttribute("aria-invalid", "true");
+  setConfigFeedback("请检查标出的字段后再保存。", true);
+  input.closest("details")?.setAttribute("open", "");
+  if (state.route.group !== group) {
+    state.settingsFocus = input;
+    location.hash = `#settings/${group}`;
+  } else input.focus();
 }
-$('login-form').addEventListener('submit', async (event) => {event.preventDefault(); const button = event.submitter || $('login-form').querySelector('button[type="submit"]'); button.disabled = true; button.setAttribute("aria-busy", "true"); $('login-error').textContent = ''; $('token').setAttribute("aria-invalid", "false"); try {await api('/api/login', {token: $('token').value}); $('token').value = ''; state.authenticated = true; $('login').hidden = true; $('app').hidden = false; await refresh(); const initialTab = ["overview", "history", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : state.tab; if (initialTab !== state.tab) await changeTab(initialTab); else if (state.tab === 'settings') await loadConfig();} catch (error) {$('login-error').textContent = error.message; $('token').setAttribute("aria-invalid", "true"); $('token').focus();} finally {button.disabled = false; button.setAttribute("aria-busy", "false");}});
-$('logout').onclick = async () => {try {await api('/api/logout', {}); signedOut();} catch (error) {notice(error.message);}};
+
+function readConfigDraft() {
+  const settings = JSON.parse(JSON.stringify(state.config.settings)), limits = Object.create(null);
+  settings.rotation.destinations = [...state.order];
+  for (const input of $('settings-fields').querySelectorAll("[data-section]")) {
+    const {section, key, valueType} = input.dataset;
+    const raw = input.value.trim(), number = ["integer", "number"].includes(valueType);
+    if (!input.validity.valid || (input.required && !raw) || (number && !Number.isFinite(input.valueAsNumber))) {
+      validateField(input, settingsPanel(section));
+      return null;
+    }
+    const previous = settings[section][key];
+    settings[section][key] = valueType === "boolean" ? input.checked : number ? input.valueAsNumber
+      : raw === String(previous ?? "") ? previous : raw || null;
+  }
+  const current = new Map(state.config.destinations.map(dest => [dest.name, dest]));
+  for (const {name, key, mode, input} of state.limitFields) {
+    const value = mode.value === "override" ? input.value.trim() : null;
+    if (value === "") {validateField(input, "general"); return null;}
+    const before = current.get(name)[key];
+    if (value === null ? before != null : value !== String(before ?? "")) {
+      if (!limits[name]) limits[name] = {};
+      limits[name][key] = value;
+    }
+  }
+  return {version: state.config.version, settings, destination_limits: limits};
+}
+
+function configValue(value) {
+  if (value == null || value === "") return "未设置";
+  if (typeof value === "boolean") return value ? "开启" : "关闭";
+  return Array.isArray(value) ? value.join(" → ") : String(value);
+}
+
+function configDiff(payload) {
+  const changes = [], labels = new Map(effectiveLabels);
+  for (const [section, spec] of Object.entries(fields)) {
+    for (const [key, label] of spec.fields) {
+      const before = state.config.settings[section][key], after = payload.settings[section][key];
+      if (JSON.stringify(before) !== JSON.stringify(after)) changes.push([`${spec.title} / ${label}`, configValue(before), configValue(after)]);
+    }
+  }
+  const previous = new Map(state.config.destinations.map(dest => [dest.name, dest]));
+  for (const [name, overrides] of Object.entries(payload.destination_limits || {})) {
+    for (const [key, value] of Object.entries(overrides)) {
+      const before = previous.get(name)?.[key];
+      changes.push([`${name} / ${labels.get(key)}`, before == null ? `继承 ${state.config.settings.general[key]}` : `独立 ${before}`,
+        value == null ? `继承 ${payload.settings.general[key]}` : `独立 ${value}`]);
+    }
+  }
+  return changes;
+}
+
+function showReview(payload, rollback = false) {
+  const changes = configDiff(payload);
+  if (!changes.length) {
+    state.dirty = false;
+    setConfigFeedback("没有需要保存的变更。");
+    return;
+  }
+  state.review = rollback ? {version: payload.version, backup_version: payload.backup_version} : payload;
+  const list = node("dl", null, "review-list");
+  for (const [label, before, after] of changes) {
+    const row = node("div", null, "review-row"), values = node("dd", null, "review-values");
+    values.append(node("span", `当前：${before}`, "muted"), node("strong", `变更为：${after}`));
+    row.append(node("dt", label), values);
+    list.append(row);
+  }
+  $('config-review-title').textContent = rollback ? "确认恢复上一版本" : "确认配置变更";
+  $('config-review-note').textContent = rollback
+    ? "只恢复可在线编辑的设置，下一次任务生效。不会恢复已删除的文件或账本。"
+    : "保存后，下一次备份任务读取新配置；已设的独立限额不会随全局默认值变更。";
+  $('config-review-body').replaceChildren(list);
+  $('confirm-config-review').textContent = rollback ? "恢复配置" : "保存配置";
+  $('config-review').showModal();
+  $('cancel-config-review').focus();
+  updateSaveState();
+}
+
+async function prepareRollback() {
+  if ($('rollback-config').disabled) return;
+  const epoch = state.authEpoch;
+  state.loadingReview = true;
+  updateSaveState();
+  try {
+    const payload = await api('/api/config/rollback');
+    if (epoch !== state.authEpoch || state.route.page !== "settings" || state.dirty) return;
+    if (payload.version !== state.config.version) setConfigFeedback("配置已更新，请重新载入后再恢复。", true);
+    else showReview(payload, true);
+  } catch (error) {
+    if (epoch === state.authEpoch) setConfigFeedback(error.message, true);
+  } finally {
+    if (epoch === state.authEpoch) {
+      state.loadingReview = false;
+      updateSaveState();
+    }
+  }
+}
+
+async function saveReview() {
+  if ($('confirm-config-review').disabled || !state.review) return;
+  const epoch = state.authEpoch, payload = state.review, rollback = "backup_version" in payload;
+  state.saving = true;
+  updateSaveState();
+  try {
+    const config = await api(rollback ? '/api/config/rollback' : '/api/config', payload);
+    if (epoch !== state.authEpoch) return;
+    renderConfig(config);
+    setConfigFeedback(rollback ? "已恢复上一版本的设置，下一次任务生效。" : "已保存，下一次任务生效。");
+    refresh();
+  } catch (error) {
+    if (epoch !== state.authEpoch) return;
+    if (error.code === "TASK_BUSY") {
+      state.busy = true;
+      setConfigFeedback("");
+    } else {
+      const guidance = error.code === "VERSION_CONFLICT" && !rollback ? " 草稿已保留；核对后可重新载入。" : "";
+      setConfigFeedback(`${error.message}${guidance}`, true);
+    }
+  } finally {
+    if (epoch === state.authEpoch) {
+      state.saving = false;
+      $('config-review').close();
+      updateSaveState();
+      $('settings-state').focus();
+    }
+  }
+}
+
+function readRoute() {
+  const [path, query] = location.hash.slice(1).split("?"), [section, detail, extra] = path.split("/");
+  const params = new URLSearchParams(query);
+  if (extra !== undefined) return {page: "overview"};
+  try {
+    if (section === "runs" && detail) {
+      const page = Number(params.get("event_page"));
+      return {page: "run", id: decodeURIComponent(detail), eventPage: Number.isSafeInteger(page) && page > 0 ? page : 1};
+    }
+    if (section === "destinations") return {page: section, name: detail ? decodeURIComponent(detail) : null};
+  } catch (_) {return {page: "overview"};}
+  if (section === "settings") return {page: section, group: Object.prototype.hasOwnProperty.call(settingsGroups, detail) ? detail : "general"};
+  if (section === "history" && !detail) return {page: section, params};
+  return {page: "overview"};
+}
+
+function applyRoute(moveFocus = true) {
+  if (!state.authenticated) return;
+  const route = readRoute(), previous = state.route;
+  const {page} = route;
+  state.route = route;
+  const inRun = page === "run";
+  const sameRun = inRun && previous.page === "run" && previous.id === route.id;
+  if (!inRun) {state.runRequest++; state.runView = null;}
+  for (const [name, id] of Object.entries(panels)) $(id).hidden = name !== page;
+  for (const link of document.querySelectorAll('[data-tab]')) {
+    const active = link.dataset.tab === (inRun ? "history" : page);
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const titles = {
+    overview: ["备份总览", "检查今日备份目标和需要处理的问题。"],
+    destinations: ["目的地", "查看各网盘的账本状态、重试队列和传输限制。"],
+    history: ["运行记录", "查看日志保留范围内最近 50 次运行。"],
+    run: ["运行详情", "核对本次任务的结果、原因和文件事件。"],
+    settings: ["设置", "管理备份策略。计划任务的执行时间仍由 NAS 管理。"]
+  };
+  $('page-title').textContent = titles[page][0];
+  $('page-subtitle').textContent = titles[page][1];
+  document.title = `${titles[page][0]} · sync-scanner`;
+  if (page === "destinations") renderDestinationPage();
+  if (page === "history") {
+    state.filters = {destination: route.params.get("destination") || "all", command: route.params.get("command") || "all",
+      result: route.params.get("result") || "all"};
+    if (![...$('history-filter').options].some(option => option.value === state.filters.result)) state.filters.result = "all";
+    renderHistory();
+  }
+  if (inRun) {
+    $('back-to-history').href = historyHref(state.filters);
+    loadRun(route.id, route.eventPage);
+  }
+  if (page === "settings") {
+    applySettingsGroup();
+    if (!state.config) loadConfig();
+  }
+  if (state.settingsFocus && page === "settings") {
+    state.settingsFocus.focus();
+    state.settingsFocus = null;
+  } else if (moveFocus && !sameRun) {
+    const previousRow = previous.page === "run" && (page === "overview" || page === "history")
+      ? [...$(panels[page]).querySelectorAll(".run-row")].find(row => row.dataset.focusKey === `run:${previous.id}`) : null;
+    if (previousRow) previousRow.focus();
+    else {
+      window.scrollTo(0, 0);
+      $('page-title').focus({preventScroll: true});
+    }
+  }
+}
+
+function setServiceStatus(text, status = "") {
+  const label = $('service-label');
+  label.textContent = text;
+  label.parentElement.dataset.status = status;
+}
+
+function activate() {
+  state.authEpoch++;
+  state.authenticated = true;
+  $('boot').hidden = $('login').hidden = true;
+  $('app').hidden = false;
+  $('token').value = "";
+  setTokenVisibility(false);
+  notice("");
+  setServiceStatus("正在读取状态");
+  $('today').textContent = $('ledger-time').textContent = "";
+  $('updated').textContent = "尚未读取状态";
+  $('today-destination').textContent = "正在读取…";
+  $('today-note').textContent = "根据 NAS 轮换规则计算";
+  for (const id of ["destinations", "pending", "retry", "last-run"]) {
+    $(`metric-${id}`).textContent = "—";
+    $(`metric-${id}-note`).textContent = "等待状态读取";
+  }
+  $('rotation').replaceChildren();
+  $('rotation-note').textContent = "";
+  $('activity').className = "activity";
+  $('activity').replaceChildren(node("h2", "正在读取任务状态…"));
+  $('settings-form').hidden = true;
+  $('settings-state').tabIndex = -1;
+  applyRoute();
+  refresh();
+}
+
+function setTokenVisibility(visible) {
+  $('token').type = visible ? "text" : "password";
+  $('toggle-token').textContent = visible ? "隐藏口令" : "显示口令";
+}
+
+async function checkSession() {
+  $('boot-retry').hidden = true;
+  $('boot-message').textContent = "正在连接控制台…";
+  try {
+    const session = await api('/api/session');
+    if (session.authenticated !== true) throw new ApiError("无法确认会话，请重新连接。");
+    activate();
+  }
+  catch (error) {
+    if (error.status === 401) signedOut();
+    else {
+      $('boot-message').textContent = error.message;
+      $('boot-retry').hidden = false;
+    }
+  }
+}
+
+$('settings-form').noValidate = true;
+$('settings-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if ($('save-config').disabled) return;
+  const payload = readConfigDraft();
+  if (payload) showReview(payload);
+});
+$('login-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('login-form').querySelector('[type="submit"]');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  $('login-error').textContent = "";
+  $('token').removeAttribute("aria-invalid");
+  try {await api('/api/login', {token: $('token').value}); activate();}
+  catch (error) {
+    $('login-error').textContent = error.message;
+    if (error.status === 401) $('token').setAttribute("aria-invalid", "true");
+    $('token').focus();
+  } finally {button.disabled = false; button.setAttribute("aria-busy", "false");}
+});
+$('toggle-token').onclick = () => setTokenVisibility($('token').type === "password");
+$('boot-retry').onclick = checkSession;
+$('logout').onclick = async () => {
+  if (state.dirty && !confirm("退出会丢弃未保存的修改。继续吗？")) return;
+  $('logout').disabled = true;
+  try {await api('/api/logout', {}); signedOut();}
+  catch (error) {if (state.authenticated) notice(error.message);}
+  finally {$('logout').disabled = false;}
+};
 $('refresh').onclick = refresh;
 $('auto-refresh').onchange = schedule;
-document.addEventListener('visibilitychange', () => {clearTimeout(state.timer); if (!document.hidden && state.authenticated && $('auto-refresh').checked) refresh();});
-document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => changeTab(b.dataset.tab));
-document.querySelector('.brand').onclick = event => {event.preventDefault(); changeTab('overview');};
-$('show-history').onclick = () => changeTab('history');
-$('history-filter').onchange = renderHistory;
-$('close-dialog').onclick = () => $('run-dialog').close();
-$('run-dialog').addEventListener('close', () => {const target = state.dialogReturnFocus; state.dialogReturnFocus = null; if (target?.isConnected) target.focus({preventScroll: true});});
-$('run-dialog').addEventListener('click', event => {if (event.target === $('run-dialog')) $('run-dialog').close();});
-$('run-dialog').addEventListener('cancel', event => {event.preventDefault(); $('run-dialog').close();});
-$('reload-config').onclick = loadConfig;
-$('settings-form').addEventListener('submit', async event => {
-  event.preventDefault(); if (state.saving || !state.config) return;
-  const settings = JSON.parse(JSON.stringify(state.config.settings));
-  let invalid = false;
-  document.querySelectorAll('[data-section]').forEach(input => {const type = input.dataset.valueType; const raw = input.value.trim(); const value = type === 'boolean' ? input.checked : ['integer', 'number'].includes(type) ? (raw === "" ? NaN : Number(raw)) : ['optional', 'date'].includes(type) && !raw ? null : raw; const badNumber = ['integer', 'number'].includes(type) && (!Number.isFinite(value) || !input.checkValidity()); if (badNumber) {input.setAttribute('aria-invalid', 'true'); invalid = true;} else {input.removeAttribute('aria-invalid'); settings[input.dataset.section][input.dataset.key] = value;}});
-  if (invalid) {state.saveError = '请填写有效的数字后再保存'; updateSaveState(); notice(state.saveError); const firstInvalid = document.querySelector('[aria-invalid="true"]'); firstInvalid?.focus(); return;}
-  state.saving = true; state.saveError = ''; updateSaveState(); let saved = false;
-  try {state.config = await api('/api/config', {version: state.config.version, settings}); state.busy = state.config.busy; renderEffectiveConfig(state.config); state.dirty = false; state.saveError = ''; saved = true; notice('配置已保存，下一次任务生效。上一份配置已保留。');} catch (error) {state.saveError = error.message; notice(error.message);} finally {state.saving = false; updateSaveState(); if (saved && !state.busy) $('settings-state').textContent = '已保存，下一次任务生效';}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(state.timer);
+  if (!document.hidden && state.authenticated && $('auto-refresh').checked) refresh();
 });
-window.addEventListener('beforeunload', event => {if (state.dirty) {event.preventDefault(); event.returnValue = '';}});
-window.addEventListener('hashchange', () => {if (state.authenticated && ["overview", "history", "settings"].includes(location.hash.slice(1))) changeTab(location.hash.slice(1));});
-(async () => {try {await api('/api/config'); state.authenticated = true; $('login').hidden = true; $('app').hidden = false; await refresh(); const initialTab = ["overview", "history", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview"; await changeTab(initialTab);} catch (_) {signedOut();}})();
+document.querySelector('.skip-link').onclick = event => {event.preventDefault(); $('main-content').focus();};
+for (const [key, id] of [["result", "history-filter"], ["destination", "history-destination"], ["command", "history-command"]]) {
+  $(id).onchange = () => {
+    state.filters[key] = $(id).value;
+    history.replaceState(null, "", historyHref(state.filters));
+    renderHistory();
+  };
+}
+$('reload-config').onclick = $('settings-retry').onclick = loadConfig;
+$('rollback-config').onclick = prepareRollback;
+$('cancel-config-review').onclick = () => $('config-review').close();
+$('confirm-config-review').onclick = saveReview;
+$('config-review').addEventListener('close', () => {state.review = null;});
+$('config-review').addEventListener('cancel', event => {if (state.saving) event.preventDefault();});
+window.addEventListener('beforeunload', event => {if (state.dirty) {event.preventDefault(); event.returnValue = "";}});
+window.addEventListener('hashchange', () => applyRoute());
+checkSession();

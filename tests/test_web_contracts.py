@@ -23,9 +23,8 @@ class WebContractTests(unittest.TestCase):
     def test_design_system_has_one_token_layer(self):
         css = _read("style.css")
         self.assertEqual(css.count(":root {"), 1)
-        self.assertRegex(css, r"\.nav \{[^}]*position: relative")
-        self.assertIn("--paper: #f2f0ea", css)
-        self.assertIn('content="#f2f0ea"', _read("index.html"))
+        paper = re.search(r"--paper: (#[0-9a-fA-F]{6})", css)[1]
+        self.assertIn(f'<meta name="theme-color" content="{paper}">', _read("index.html"))
 
     def _contrast(self, foreground, background):
         def luminance(value):
@@ -38,18 +37,22 @@ class WebContractTests(unittest.TestCase):
     def test_design_tokens_meet_contrast_thresholds(self):
         css = _read("style.css")
         tokens = dict(re.findall(r"--([a-z-]+): (#[0-9a-fA-F]{6})", css))
-        pairs = (("muted", "paper"), ("blue", "blue-soft"), ("green", "green-soft"),
+        pairs = (("ink", "surface"), ("muted", "paper"), ("muted", "surface"),
+                 ("surface", "ink"), ("surface", "blue"), ("blue", "blue-soft"), ("green", "green-soft"),
                  ("amber", "amber-soft"), ("red", "red-soft"))
         for foreground, background in pairs:
             self.assertGreaterEqual(self._contrast(tokens[foreground], tokens[background]), 4.5,
                                     "%s on %s" % (foreground, background))
+        self.assertGreaterEqual(self._contrast(tokens["line-control"], tokens["surface"]), 3)
+        self.assertGreaterEqual(self._contrast(tokens["blue"], tokens["paper"]), 3)
 
     def test_javascript_element_ids_exist_in_html(self):
         html = _read("index.html")
-        html_ids = set(re.findall(r'\bid="([^"]+)"', html))
+        html_ids = re.findall(r'\bid="([^"]+)"', html)
+        self.assertEqual(len(html_ids), len(set(html_ids)))
         js = _read("app.js")
         js_ids = set(re.findall(r"\$\('([^']+)'\)", js))
-        self.assertEqual(sorted(js_ids - html_ids), [])
+        self.assertEqual(sorted(js_ids - set(html_ids)), [])
 
     def test_static_assets_are_registered_and_local(self):
         self.assertEqual(set(ASSETS), {"/", "/app.js", "/style.css"})
@@ -71,7 +74,16 @@ class WebContractTests(unittest.TestCase):
         js = _read("app.js")
         self.assertIn("data.refresh_seconds", js)
         self.assertNotIn("report.paused", js)
-        self.assertIn("renderEffectiveConfig(state.config)", js)
+        self.assertIn("renderEffectiveConfig(config)", js)
+
+    def test_navigation_and_configuration_review_have_separate_landmarks(self):
+        html = _read("index.html")
+        nav = re.search(r'<nav class="main-nav"[^>]*>(.*?)</nav>', html, re.S)[1]
+        self.assertEqual(re.findall(r'data-tab="([^"]+)"', nav),
+                         ["overview", "destinations", "history", "settings"])
+        self.assertIn('id="run-page"', html)
+        self.assertIn('<dialog id="config-review"', html)
+        self.assertNotIn('id="run-dialog"', html)
 
     def test_effective_labels_match_limit_keys(self):
         js = _read("app.js")

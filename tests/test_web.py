@@ -363,6 +363,135 @@ os._exit(0)
         with self.assertRaises(WebError) as error:
             self.dashboard.save_config(payload)
         self.assertEqual(error.exception.status, 409)
+        self.assertEqual(error.exception.code, "VERSION_CONFLICT")
+
+    def test_destination_limit_patch_inherits_and_preserves_unmentioned_limits(self):
+        self.raw["destinations"][0].update(max_transfer="7G", timeout="7m")
+        self.path.write_text(json.dumps(self.raw))
+        payload = self.payload()
+        payload["settings"]["general"]["contimeout"] = "40s"
+        payload["destination_limits"] = {"A": {"bwlimit": "4M", "max_transfer": None}, "B": {"contimeout": "10s"}}
+        saved = self.dashboard.save_config(payload)
+        raw_destinations = json.loads(self.path.read_text())["destinations"]
+        self.assertNotIn("max_transfer", raw_destinations[0])
+        self.assertEqual(raw_destinations[0]["maps"], self.raw["destinations"][0]["maps"])
+        self.assertEqual(raw_destinations[0]["timeout"], "7m")
+        self.assertEqual(raw_destinations[2], self.raw["destinations"][2])
+        self.assertEqual(saved["settings"]["general"]["contimeout"], "40s")
+        effective = saved["effective"]["destinations"]
+        self.assertEqual(effective[0]["bwlimit"], "4M")
+        self.assertEqual(effective[0]["max_transfer"], saved["settings"]["general"]["max_transfer"])
+        self.assertEqual(effective[0]["overrides"], ["bwlimit", "timeout"])
+        self.assertEqual(effective[1]["contimeout"], "10s")
+        with mock.patch.object(self.dashboard, "_rollback_candidate", side_effect=AssertionError("status tried to read backup")):
+            self.assertEqual(self.dashboard.snapshot()["effective"], saved["effective"])
+
+    def test_previous_client_can_save_without_new_global_connection_timeout(self):
+        self.raw["general"]["contimeout"] = "15s"
+        self.path.write_text(json.dumps(self.raw))
+        payload = self.payload()
+        del payload["settings"]["general"]["contimeout"]
+        payload["settings"]["general"]["bwlimit"] = "900K"
+        saved = self.dashboard.save_config(payload)
+        self.assertEqual(saved["settings"]["general"]["contimeout"], "15s")
+        self.assertEqual(saved["settings"]["general"]["bwlimit"], "900K")
+
+    def test_invalid_destination_limits_do_not_write_config_or_backup(self):
+        before = self.path.read_bytes()
+        for patch in (None, [], {"unknown": {}}, {"A": "1M"}, {"A": {"remote": "other"}},
+                      {"A": {"missing_policy": "delete"}}, {"A": {"bwlimit": "0B"}}, {"B": {"contimeout": "0s"}}):
+            with self.subTest(patch=patch), self.assertRaises(WebError):
+                self.dashboard.save_config({**self.payload(), "destination_limits": patch})
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertFalse(self.dashboard.backup_path.exists())
+
+    def test_rollback_projects_editable_settings_onto_current_topology(self):
+        self.raw["general"]["bwlimit"] = "5M"
+        self.raw["destinations"][0]["timeout"] = "2m"
+        self.raw["change_guard"] = {"enabled": True}
+        self.path.write_text(json.dumps(self.raw))
+        payload = self.payload()
+        payload["settings"]["general"]["bwlimit"] = "300K"
+        payload["destination_limits"] = {"A": {"timeout": None, "bwlimit": "1M"}}
+        self.dashboard.save_config(payload)
+        current = json.loads(self.path.read_text())
+        current["general"].update(upload_order="size_desc", rclone_config="changed.conf")
+        current["sources"][0]["exclude"] = ["*.tmp"]
+        current["destinations"][0]["maps"][0]["remote_base"] = "/new-A"
+        current["destinations"][1].update(missing_policy="delete", confirm_delete=True)
+        current["destinations"].append({"name": "D", "remote": "openlist", "bwlimit": "8M",
+                                        "maps": [{"source": "photos", "remote_base": "/D"}]})
+        current["rotation"]["destinations"].insert(0, "D")
+        self.path.write_text(json.dumps(current))
+        before = self.path.read_bytes()
+        self.assertTrue(self.dashboard.config_view()["rollback_available"])
+        preview = self.dashboard.rollback_view()
+        self.assertEqual(set(preview), {"version", "backup_version", "settings", "destination_limits"})
+        self.assertEqual(preview["destination_limits"], {"A": {"timeout": "2m", "bwlimit": None}})
+        self.assertEqual(preview["settings"]["rotation"], current["rotation"])
+        self.assertNotIn("rclone_config", preview["settings"]["general"])
+        tokens = {key: preview[key] for key in ("version", "backup_version")}
+        restored = self.dashboard.rollback_config(tokens)
+        self.assertEqual(restored["settings"]["general"]["bwlimit"], "5M")
+        updated = json.loads(self.path.read_text())
+        self.assertEqual(updated["general"]["rclone_config"], "changed.conf")
+        self.assertEqual(updated["general"]["upload_order"], "size_desc")
+        self.assertEqual(updated["sources"], current["sources"])
+        self.assertEqual(updated["destinations"][1:], current["destinations"][1:])
+        self.assertEqual(updated["destinations"][0]["maps"], current["destinations"][0]["maps"])
+        self.assertEqual(updated["destinations"][0]["timeout"], "2m")
+        self.assertNotIn("bwlimit", updated["destinations"][0])
+        self.assertEqual(self.dashboard.backup_path.read_bytes(), before)
+
+    def test_rollback_requires_a_compatible_editable_difference(self):
+        self.assertFalse(self.dashboard.config_view()["rollback_available"])
+        backup = copy.deepcopy(self.raw)
+        backup["general"]["blacklist"] = ["photo.jpg"]
+        for content in (b"[", json.dumps(backup).encode("utf-8")):
+            self.dashboard.backup_path.write_bytes(content)
+            self.assertFalse(self.dashboard.config_view()["rollback_available"])
+            with self.assertRaises(WebError) as error:
+                self.dashboard.rollback_view()
+            self.assertEqual(error.exception.status, 404)
+        backup["general"]["bwlimit"] = "1M"
+        self.raw["change_guard"] = {"enabled": True}
+        self.raw["destinations"][0].update(missing_policy="delete", confirm_delete=True)
+        self.path.write_text(json.dumps(self.raw))
+        self.dashboard.backup_path.write_text(json.dumps(backup))
+        self.assertFalse(self.dashboard.config_view()["rollback_available"])
+
+    def test_noop_save_preserves_the_previous_backup(self):
+        payload = self.payload()
+        payload["settings"]["general"]["bwlimit"] = "3M"
+        first = self.dashboard.save_config(payload)
+        backup_before = self.dashboard.backup_path.read_bytes()
+        unchanged = self.dashboard.save_config(self.payload())
+        self.assertEqual(unchanged["version"], first["version"])
+        self.assertTrue(unchanged["rollback_available"])
+        self.assertEqual(self.dashboard.backup_path.read_bytes(), backup_before)
+
+    def test_publish_failure_preserves_current_config_and_existing_rollback(self):
+        payload = self.payload()
+        payload["settings"]["general"]["bwlimit"] = "3M"
+        self.dashboard.save_config(payload)
+        current = self.path.read_bytes()
+        previous = self.dashboard.backup_path.read_bytes()
+        payload = self.payload()
+        payload["settings"]["general"]["bwlimit"] = "5M"
+        real_replace = os.replace
+        for failing_path in (self.path, self.dashboard.backup_path):
+            def fail_publication(source, target):
+                if Path(target) == failing_path:
+                    raise OSError("injected publish failure")
+                return real_replace(source, target)
+
+            with self.subTest(path=failing_path), mock.patch("sync_scanner.web_data.os.replace", side_effect=fail_publication):
+                with self.assertRaisesRegex(OSError, "injected publish failure"):
+                    self.dashboard.save_config(payload)
+                self.assertEqual(self.path.read_bytes(), current)
+                self.assertEqual(self.dashboard.backup_path.read_bytes(), previous)
+                self.assertTrue(self.dashboard.config_view()["rollback_available"])
+                self.assertEqual(list(self.base.glob(".sync-scanner-config-*")), [])
 
     def test_invalid_or_unknown_settings_leave_original_and_backup_untouched(self):
         before = self.path.read_bytes()
@@ -528,19 +657,62 @@ class HTTPTests(WebFixture, unittest.TestCase):
         self.server.sessions = {k: 0 for k in self.server.sessions}
         self.assertEqual(self.request("/api/status")[0], 401)
 
+    def test_session_stays_available_when_config_is_invalid(self):
+        self.assertEqual(self.request("/api/session")[0], 401)
+        self.login()
+        self.path.write_text("{")
+        self.assertEqual(self.request("/api/config")[0], 400)
+        status, _, data = self.request("/api/session")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"authenticated": True})
+
     def test_config_contract_conflicts_readonly_and_bad_request_sizes(self):
         self.login()
         _, _, data = self.request("/api/config")
         config = json.loads(data)
         payload = {"version": config["version"], "settings": config["settings"]}
         self.assertEqual(self.request("/api/config", payload)[0], 200)
-        self.assertEqual(self.request("/api/config", payload)[0], 409)
+        status, _, data = self.request("/api/config", payload)
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(data)["code"], "VERSION_CONFLICT")
+        with RunLock(self.base / "run.lock"):
+            status, _, data = self.request("/api/config", self.payload())
+            self.assertEqual(status, 409)
+            self.assertEqual(json.loads(data)["code"], "TASK_BUSY")
         self.dashboard.readonly = True
         self.assertEqual(self.request("/api/config", payload)[0], 403)
         self.assertEqual(self.request("/api/login", raw="{" + "x" * (128 * 1024))[0], 413)
         self.assertEqual(self.request("/api/login", raw='{"token":NaN}')[0], 400)
         self.assertEqual(self.request("/api/login", raw="{", headers={"Content-Type": "text/plain"})[0], 400)
         self.assertEqual(self.request("/api/runs/../config.json")[0], 404)
+
+    def test_config_rollback_contract_checks_both_versions_and_uses_same_guards(self):
+        self.assertEqual(self.request("/api/config/rollback")[0], 401)
+        self.login()
+        self.assertEqual(self.request("/api/config/rollback")[0], 404)
+        payload = self.payload()
+        payload["destination_limits"] = {"A": {"bwlimit": "4M"}}
+        self.assertEqual(self.request("/api/config", payload)[0], 200)
+        status, _, data = self.request("/api/config/rollback")
+        self.assertEqual(status, 200)
+        preview = json.loads(data)
+        self.assertEqual(preview["destination_limits"], {"A": {"bwlimit": None}})
+        tokens = {key: preview[key] for key in ("version", "backup_version")}
+        with RunLock(self.base / "run.lock"):
+            status, _, data = self.request("/api/config/rollback", tokens)
+            self.assertEqual(status, 409)
+            self.assertEqual(json.loads(data)["code"], "TASK_BUSY")
+        for key in tokens:
+            status, _, data = self.request("/api/config/rollback", {**tokens, key: "outdated"})
+            self.assertEqual(status, 409)
+            self.assertEqual(json.loads(data)["code"], "VERSION_CONFLICT")
+        self.dashboard.readonly = True
+        self.assertEqual(self.request("/api/config/rollback", tokens)[0], 403)
+        self.assertFalse(json.loads(self.request("/api/config")[2])["rollback_available"])
+        self.dashboard.readonly = False
+        status, _, data = self.request("/api/config/rollback", tokens)
+        self.assertEqual(status, 200)
+        self.assertNotIn("bwlimit", json.loads(data)["destinations"][0])
 
 
     def test_slow_request_headers_release_the_single_worker_at_total_deadline(self):

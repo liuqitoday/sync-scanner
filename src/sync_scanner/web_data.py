@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import tempfile
 import time
 
 from .config import configured_blacklist, decode_config, load_config, validate_config
 from .db import Manifest
 from .errors import ConfigError, LockBusy, ScannerError
-from .limits import effective_limits, overridden_limits
+from .limits import DESTINATION_LIMIT_KEYS, effective_limits, overridden_limits
 from .diagnostics import classify_error
 from .rotation import select_for_command
 from .runtime import RCLONE_LOG_RE, RUN_DIR_RE, RunLock, atomic_write
@@ -22,13 +23,14 @@ from .status import read_status
 
 
 EDITABLE = {
-    "general": ("bwlimit", "max_transfer", "max_duration", "timeout", "tpslimit", "batch_size", "max_file_size", "low_level_retries"),
+    "general": ("bwlimit", "max_transfer", "max_duration", "timeout", "contimeout", "tpslimit", "batch_size", "max_file_size", "low_level_retries"),
     "rotation": ("enabled", "start_date", "utc_offset", "destinations"),
     "retry": ("enabled", "max_attempts", "initial_delay", "max_delay", "multiplier", "jitter", "wait_in_run"),
     "change_guard": ("enabled", "max_affected_files", "max_affected_ratio", "min_affected_files"),
 }
 
 
+CONFIG_MAX_BYTES = 128 * 1024
 EVENT_PAGE_SIZE = 50
 EVENT_LOG_MAX_BYTES = 4 * 1024 * 1024
 EVENT_LOG_TAIL_BYTES = 256 * 1024
@@ -37,9 +39,10 @@ EVENT_TOTAL_LIMIT = 50000
 
 
 class WebError(Exception):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def read_file(path, limit=1024 * 1024, tail=False):
@@ -117,6 +120,35 @@ def effective_config(config):
         item.update(effective_limits(general, dest))
         destinations.append(item)
     return {"general": effective_limits(general), "destinations": destinations}
+
+
+def _config_version(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def _editable_settings(config):
+    return {section: {key: config[section][key] for key in keys} for section, keys in EDITABLE.items()}
+
+
+def _apply_settings(raw, settings, destination_limits):
+    updated = dict(raw)
+    for section, values in settings.items():
+        updated[section] = {**raw.get(section, {}), **values}
+    if destination_limits:
+        destinations = {dest["name"]: dict(dest) for dest in raw["destinations"]}
+        for name, limits in destination_limits.items():
+            if name not in destinations:
+                raise WebError("只能修改已配置目的地的限额")
+            if not isinstance(limits, dict) or set(limits).difference(DESTINATION_LIMIT_KEYS):
+                raise WebError("目的地限额格式无效或包含不支持的字段")
+            dest = destinations[name]
+            for key, value in limits.items():
+                if value is None:
+                    dest.pop(key, None)
+                else:
+                    dest[key] = value
+        updated["destinations"] = list(destinations.values())
+    return updated
 
 
 def compact_summary(value):
@@ -297,6 +329,7 @@ def _parse_event_log(content):
 class Dashboard:
     def __init__(self, config_path, readonly=False):
         self.config_path = Path(os.path.abspath(os.path.expanduser(str(config_path))))
+        self.backup_path = Path(str(self.config_path) + ".web-backup")
         self.readonly = readonly
         self.config = load_config(self.config_path)
         self.stats = None
@@ -312,74 +345,168 @@ class Dashboard:
     def busy(self):
         return lock_busy(self.config["general"]["lock"]) or lock_busy(os.path.realpath(self.config["general"]["db"]) + ".guard")
 
-    def config_view(self):
-        raw_bytes = read_file(self.config_path, 128 * 1024)
+    def _read_current_config(self):
+        raw_bytes = read_file(self.config_path, CONFIG_MAX_BYTES)
         try:
             raw = decode_config(raw_bytes)
             config = validate_config(raw, self.config_path)
-            if config["general"]["log_dir"] != self.config["general"]["log_dir"]:
-                self.history_at = float("-inf")
-            self.config = config
         except RecursionError:
             raise WebError("配置 JSON 嵌套过深，请检查本地配置文件")
         except (ValueError, UnicodeError, ConfigError) as exc:
             raise WebError("配置无效: %s" % exc)
-        settings = {section: {key: self.config[section][key] for key in keys} for section, keys in EDITABLE.items()}
-        return {"version": hashlib.sha256(raw_bytes).hexdigest(), "settings": settings,
-                "sources": self.config["sources"], "destinations": self.config["destinations"],
-                "blacklist": list(configured_blacklist(self.config)),
-                "effective": effective_config(self.config),
-                "readonly": self.readonly, "busy": self.busy()}
+        if config["general"]["log_dir"] != self.config["general"]["log_dir"]:
+            self.history_at = float("-inf")
+        self.config = config
+        return raw_bytes, raw, config
 
-    def save_config(self, payload):
+    def _require_writable(self):
         if self.readonly:
             raise WebError("当前页面以只读模式启动", 403)
-        if not isinstance(payload, dict) or set(payload) != {"version", "settings"}:
-            raise WebError("配置请求格式无效")
-        self.config_view()
-        check_web_path(self.config_path, self.config)
-        check_web_path(str(self.config_path) + ".web-backup", self.config)
-        settings = payload["settings"]
-        if not isinstance(settings, dict) or set(settings) != set(EDITABLE):
-            raise WebError("只能修改页面列出的配置项")
-        for section, keys in EDITABLE.items():
-            if not isinstance(settings[section], dict) or set(settings[section]) != set(keys):
-                raise WebError("%s 配置项不完整或包含不支持的字段" % section)
-        # Paths/executable/credentials are not writable via this endpoint.
-        with RunLock(self.config["general"]["lock"]):
+
+    def _rollback_candidate(self, raw, config, expected_backup=None):
+        try:
+            check_web_path(self.config_path, config)
+            check_web_path(self.backup_path, config)
+            backup_bytes = read_file(self.backup_path, CONFIG_MAX_BYTES)
+        except (OSError, WebError):
+            if expected_backup is not None:
+                raise WebError("上份配置已不可用，请重新载入", 409, "VERSION_CONFLICT")
+            return None
+        backup_version = _config_version(backup_bytes)
+        if expected_backup is not None and backup_version != expected_backup:
+            raise WebError("上份配置已被其他操作更新，请重新载入", 409, "VERSION_CONFLICT")
+        try:
+            backup = validate_config(decode_config(backup_bytes), self.config_path)
+            settings = _editable_settings(backup)
+            current = _editable_settings(config)
+            if set(settings["rotation"]["destinations"]) != set(current["rotation"]["destinations"]):
+                settings["rotation"] = current["rotation"]
+            previous_destinations = {dest["name"]: dest for dest in backup["destinations"]}
+            destination_limits = {}
+            for dest in config["destinations"]:
+                previous = previous_destinations.get(dest["name"])
+                if previous is not None:
+                    diff = {key: previous.get(key) for key in DESTINATION_LIMIT_KEYS if previous.get(key) != dest.get(key)}
+                    if diff:
+                        destination_limits[dest["name"]] = diff
+            if settings == current and not destination_limits:
+                return None
+            validate_config(_apply_settings(raw, settings, destination_limits), self.config_path)
+        except (ConfigError, OSError, ValueError, RecursionError):
+            return None
+        return {"backup_version": backup_version, "settings": settings, "destination_limits": destination_limits}
+
+    def config_view(self):
+        raw_bytes, raw, config = self._read_current_config()
+        return {"version": _config_version(raw_bytes), "settings": _editable_settings(config),
+                "sources": config["sources"], "destinations": config["destinations"],
+                "blacklist": list(configured_blacklist(config)), "effective": effective_config(config),
+                "readonly": self.readonly, "busy": self.busy(),
+                "rollback_available": not self.readonly and self._rollback_candidate(raw, config) is not None}
+
+    def rollback_view(self):
+        self._require_writable()
+        raw_bytes, raw, config = self._read_current_config()
+        candidate = self._rollback_candidate(raw, config)
+        if candidate is None:
+            raise WebError("没有可恢复的上份设置", 404)
+        return {"version": _config_version(raw_bytes), **candidate}
+
+    def _publish_config(self, raw_bytes, content):
+        staging = Path(tempfile.mkdtemp(prefix=".sync-scanner-config-", dir=self.config_path.parent))
+        proposed, previous = staging / "next.json", staging / "previous.json"
+        preserve_previous = False
+        try:
+            atomic_write(proposed, content)
+            atomic_write(previous, raw_bytes)
+            if read_file(self.config_path, CONFIG_MAX_BYTES) != raw_bytes:
+                raise WebError("配置已被其他操作更新，请重新载入后修改", 409, "VERSION_CONFLICT")
+            directory_fd = os.open(self.config_path.parent, os.O_RDONLY)
+            try:
+                os.replace(proposed, self.config_path)
+                try:
+                    os.replace(previous, self.backup_path)
+                except OSError:
+                    try:
+                        os.replace(previous, self.config_path)
+                    except OSError as exc:
+                        preserve_previous = True
+                        raise WebError("保存未完全完成，请在 NAS 核对配置。写入前的版本保留在 %s" % previous, 503) from exc
+                    os.fsync(directory_fd)
+                    raise
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        finally:
+            if not preserve_previous:
+                proposed.unlink(missing_ok=True)
+                previous.unlink(missing_ok=True)
+                staging.rmdir()
+
+    def _update_config(self, version, apply):
+        raw_bytes, raw, config = self._read_current_config()
+        check_web_path(self.config_path, config)
+        check_web_path(self.backup_path, config)
+        general = config["general"]
+        with RunLock(general["lock"]):
             guard_fd = None
             try:
-                guard_path = os.path.realpath(self.config["general"]["db"]) + ".guard"
+                guard_path = os.path.realpath(general["db"]) + ".guard"
                 if os.path.exists(guard_path):
                     guard_fd = os.open(guard_path, os.O_RDONLY | os.O_NOFOLLOW)
                     try:
                         fcntl.flock(guard_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
                         raise LockBusy()
-                raw_bytes = read_file(self.config_path, 128 * 1024)
-                if payload["version"] != hashlib.sha256(raw_bytes).hexdigest():
-                    raise WebError("配置已被其他操作更新，请重新载入后修改", 409)
-                raw = decode_config(raw_bytes)
-                for section, values in settings.items():
-                    raw.setdefault(section, {}).update(values)
+                current_bytes = read_file(self.config_path, CONFIG_MAX_BYTES)
+                if current_bytes != raw_bytes or version != _config_version(current_bytes):
+                    raise WebError("配置已被其他操作更新，请重新载入后修改", 409, "VERSION_CONFLICT")
+                updated = apply(raw, config)
                 try:
-                    validate_config(raw, self.config_path)
+                    validate_config(updated, self.config_path)
                 except ConfigError as exc:
                     raise WebError(str(exc))
-                content = (json.dumps(raw, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-                atomic_write(str(self.config_path) + ".web-backup", raw_bytes)
-                atomic_write(self.config_path, content)
-                directory_fd = os.open(str(self.config_path.parent), os.O_RDONLY)
-                try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
+                if updated != raw:
+                    content = (json.dumps(updated, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+                    if len(content) > CONFIG_MAX_BYTES:
+                        raise WebError("保存后的配置超过页面读取上限，请在 NAS 上修改", 413)
+                    self._publish_config(raw_bytes, content)
             finally:
                 if guard_fd is not None:
                     os.close(guard_fd)
         self.stats_key = None
         self.stats_checked = float("-inf")
         return self.config_view()
+
+    def save_config(self, payload):
+        self._require_writable()
+        if not isinstance(payload, dict) or not {"version", "settings"} <= payload.keys() <= {"version", "settings", "destination_limits"}:
+            raise WebError("配置请求格式无效")
+        settings = payload["settings"]
+        if not isinstance(settings, dict) or set(settings) != set(EDITABLE):
+            raise WebError("只能修改页面列出的配置项")
+        for section, keys in EDITABLE.items():
+            required = set(keys) - {"contimeout"} if section == "general" else set(keys)
+            if not isinstance(settings[section], dict) or not required <= settings[section].keys() <= set(keys):
+                raise WebError("%s 配置项不完整或包含不支持的字段" % section)
+        destination_limits = payload.get("destination_limits", {})
+        if not isinstance(destination_limits, dict):
+            raise WebError("目的地限额格式无效")
+        return self._update_config(payload["version"], lambda raw, config: _apply_settings(raw, settings, destination_limits))
+
+    def rollback_config(self, payload):
+        self._require_writable()
+        if (not isinstance(payload, dict) or set(payload) != {"version", "backup_version"}
+                or not all(isinstance(value, str) for value in payload.values())):
+            raise WebError("回滚请求格式无效")
+
+        def apply(raw, config):
+            candidate = self._rollback_candidate(raw, config, payload["backup_version"])
+            if candidate is None:
+                raise WebError("没有可恢复的上份设置", 404)
+            return _apply_settings(raw, candidate["settings"], candidate["destination_limits"])
+
+        return self._update_config(payload["version"], apply)
 
     def run_directory(self, name):
         if not RUN_DIR_RE.fullmatch(name):
@@ -491,8 +618,8 @@ class Dashboard:
                 "note": "文件事件按批次日志汇总，最新在前；每页 %d 条。" % EVENT_PAGE_SIZE}
 
     def snapshot(self):
-        config_view = self.config_view()
-        busy = config_view["busy"]
+        raw_bytes, _, config = self._read_current_config()
+        busy = self.busy()
         if busy != self.last_busy:
             self.history_at, self.last_busy = float("-inf"), busy
         general = self.config["general"]
@@ -500,7 +627,7 @@ class Dashboard:
         # A crashed writer may commit only to WAL, leaving the database's
         # metadata unchanged. Invalidate cached counts without reading WAL;
         # the normal readonly guard will require recovery before recalculating.
-        key = (config_view["version"], signature(database_path), signature(database_path + "-wal"),
+        key = (_config_version(raw_bytes), signature(database_path), signature(database_path + "-wal"),
                signature(general["rclone_config"]))
         retry_due = self.stats and any(
             (d["retry_waiting"] or d["retry_destination"]["state"] == "waiting")
@@ -537,4 +664,5 @@ class Dashboard:
                 "ledger": self.stats, "ledger_at": self.stats_at or None, "stale": stale,
                 "note": self.stats_note, "current": current, "history": history,
                 "destinations": self.config["destinations"], "sources": self.config["sources"],
+                "effective": effective_config(config),
                 "readonly": self.readonly, "refresh_seconds": 15}

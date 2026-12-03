@@ -4,143 +4,200 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f2f0ea">
+  <meta name="theme-color" content="#f4f6f9">
   <title>sync-scanner · 备份控制台</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <section id="login" class="login" aria-labelledby="login-title">
-    <div class="login-orbit login-orbit-one" aria-hidden="true"></div>
-    <div class="login-orbit login-orbit-two" aria-hidden="true"></div>
-    <form id="login-form" class="login-panel">
-      <div class="login-brand">
-        <span class="mark" aria-hidden="true">s</span>
-        <div><p class="brand-name">sync-scanner</p><p class="small muted">本地备份控制台</p></div>
+  <section id="boot" class="auth-shell" aria-label="连接备份控制台">
+    <div class="auth-panel boot-panel">
+      <div class="auth-brand">
+        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01m0 9h.01m4-9h4m-4 9h4"/></svg>
+        <span class="brand-copy"><strong>sync-scanner</strong><small>NAS 备份控制台</small></span>
       </div>
-      <p class="eyebrow">本地安全访问</p>
-      <h1 id="login-title">把备份状态，<br><span>放在手边。</span></h1>
-      <p class="login-intro">查看目的地状态、运行记录和常用配置。页面只读状态，不会主动发起备份。</p>
+      <p id="boot-message" class="auth-message" role="status">正在连接控制台…</p>
+      <button id="boot-retry" type="button" hidden>重新连接</button>
+    </div>
+  </section>
+
+  <section id="login" class="auth-shell" aria-labelledby="login-title" hidden>
+    <form id="login-form" class="auth-panel">
+      <div class="auth-brand">
+        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01m0 9h.01m4-9h4m-4 9h4"/></svg>
+        <span class="brand-copy"><strong>sync-scanner</strong><small>NAS 备份控制台</small></span>
+      </div>
+      <h1 id="login-title">登录备份控制台</h1>
+      <p class="auth-message">查看备份状态、排查异常和调整备份设置。</p>
       <div class="form-field">
         <label for="token">访问口令</label>
-        <input id="token" type="password" autocomplete="current-password" required placeholder="输入服务启动时指定的口令">
+        <div class="password-field">
+          <input id="token" type="password" autocomplete="current-password" aria-describedby="login-error" required placeholder="输入访问口令">
+          <button id="toggle-token" type="button" aria-controls="token">显示</button>
+        </div>
+        <p id="login-error" class="error" role="alert"></p>
       </div>
-      <button class="primary login-submit" type="submit"><span>进入控制台</span><span aria-hidden="true">↗</span></button>
-      <p id="login-error" class="error" role="alert" aria-live="assertive"></p>
-      <p class="small muted login-footnote">口令文件位置会在服务启动时显示，默认是在配置文件名后添加 <code>.web-token</code>。</p>
+      <button class="primary login-submit" type="submit">登录</button>
+      <details class="login-help">
+        <summary>如何获取口令？</summary>
+        <p>在 NAS 上查看服务启动时显示的口令文件。默认文件名为配置文件名加 <code>.web-token</code>。</p>
+      </details>
     </form>
   </section>
 
   <div id="app" class="app" hidden>
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
     <aside class="sidebar">
-      <div class="sidebar-top">
-        <a class="brand" href="#overview" aria-label="返回备份概览">
-          <span class="mark" aria-hidden="true">s</span>
-          <span class="brand-copy"><strong>sync-scanner</strong><small>备份控制台</small></span>
-        </a>
-        <div class="sidebar-context">
-          <p class="eyebrow">服务状态</p>
-          <div class="service-label"><span class="dot"></span><span>本地服务在线</span></div>
-          <p>只在查看时读取状态</p>
-        </div>
-      </div>
-      <nav aria-label="主导航">
-        <p class="nav-heading">工作台</p>
-        <button data-tab="overview" class="nav active" aria-current="page"><span class="nav-icon" aria-hidden="true">◒</span><span>备份概览</span><span class="nav-arrow" aria-hidden="true">↗</span></button>
-        <button data-tab="history" class="nav"><span class="nav-icon" aria-hidden="true">≋</span><span>运行记录</span><span class="nav-arrow" aria-hidden="true">↗</span></button>
-        <button data-tab="settings" class="nav"><span class="nav-icon" aria-hidden="true">◌</span><span>配置</span><span class="nav-arrow" aria-hidden="true">↗</span></button>
+      <a class="brand" href="#overview" aria-label="返回备份总览">
+        <svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01m0 9h.01m4-9h4m-4 9h4"/></svg>
+        <span class="brand-copy"><strong>sync-scanner</strong><small>备份控制台</small></span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a data-tab="overview" class="nav active" href="#overview" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.25"/><rect x="14" y="3" width="7" height="7" rx="1.25"/><rect x="3" y="14" width="7" height="7" rx="1.25"/><rect x="14" y="14" width="7" height="7" rx="1.25"/></svg><span>总览</span></a>
+        <a data-tab="destinations" class="nav" href="#destinations"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18M7 8h.01m0 8h.01M12 8h5m-5 8h5"/></svg><span>目的地</span></a>
+        <a data-tab="history" class="nav" href="#history"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 11a8 8 0 1 1 1.5 6.2M4 5v6h6m2-3v4l3 2"/></svg><span>运行记录</span></a>
+        <a data-tab="settings" class="nav" href="#settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h8m4 0h4M4 12h3m4 0h9M4 18h10m4 0h2"/><circle cx="14" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg><span>设置</span></a>
       </nav>
       <div class="sidebar-bottom">
-        <div class="sidebar-note"><span class="pulse" aria-hidden="true"></span><span>状态每 15 秒更新</span></div>
-        <button id="logout" class="text-button logout-button">退出登录 <span aria-hidden="true">↗</span></button>
+        <p class="service-status"><span class="dot" aria-hidden="true"></span><span id="service-label">正在读取状态</span></p>
+        <button id="logout" class="logout-button" type="button">退出登录</button>
       </div>
     </aside>
 
-    <main>
+    <main id="main-content" tabindex="-1">
       <header class="page-header">
         <div class="header-copy">
-          <p class="eyebrow" id="today"></p>
-          <h1 id="page-title">备份概览</h1>
-          <p class="header-subtitle">先看整体状态，再处理需要关注的目的地。</p>
+          <p class="page-date" id="today"></p>
+          <h1 id="page-title" tabindex="-1">备份总览</h1>
+          <p id="page-subtitle" class="header-subtitle">检查今日备份目标和需要处理的问题。</p>
         </div>
         <div class="refresh-controls">
           <label class="switch"><input type="checkbox" id="auto-refresh" checked><span>自动刷新</span></label>
-          <button id="refresh" class="refresh-button"><span class="refresh-symbol" aria-hidden="true">↻</span><span>刷新状态</span></button>
+          <button id="refresh" class="refresh-button" type="button"><svg class="icon refresh-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 7v5h-5m4.8-.1A8 8 0 0 0 6 6.7M4 17v-5h5m-4.8.1A8 8 0 0 0 18 17.3"/></svg><span>刷新状态</span></button>
         </div>
       </header>
 
       <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
 
       <section id="overview" class="tab-panel" aria-labelledby="page-title">
-        <section class="metrics-grid" aria-label="备份摘要">
-          <article class="metric-card metric-card-primary">
-            <div class="metric-top"><span class="metric-label">目的地</span><span class="metric-mark" aria-hidden="true">◎</span></div>
+        <div class="overview-hero">
+          <section class="today-panel" aria-labelledby="today-destination">
+            <div class="today-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-12 5h6"/></svg><span>今日目的地</span></div>
+            <h2 id="today-destination">正在读取</h2>
+            <p id="today-note">按备份轮换规则计算今日目标。</p>
+          </section>
+          <section id="activity" class="activity" aria-label="当前任务与异常" aria-live="polite"><h2>当前任务</h2><p>正在读取任务状态…</p></section>
+        </div>
+
+        <section class="metrics-grid" aria-label="账本统计">
+          <article class="metric-card">
+            <h2 class="metric-label">备份目的地</h2>
             <strong id="metric-destinations" class="metric-value">—</strong>
-            <p id="metric-destinations-note" class="metric-note">等待状态读取</p>
+            <p id="metric-destinations-note" class="metric-note">等待读取统计</p>
           </article>
           <article class="metric-card">
-            <div class="metric-top"><span class="metric-label">待传文件</span><span class="metric-mark amber" aria-hidden="true">↗</span></div>
+            <h2 class="metric-label">待传文件</h2>
             <strong id="metric-pending" class="metric-value">—</strong>
-            <p id="metric-pending-note" class="metric-note">包含等待重试</p>
+            <p id="metric-pending-note" class="metric-note">包含等待重试的文件</p>
           </article>
           <article class="metric-card">
-            <div class="metric-top"><span class="metric-label">需要重试</span><span class="metric-mark red" aria-hidden="true">!</span></div>
+            <h2 class="metric-label">需要重试</h2>
             <strong id="metric-retry" class="metric-value">—</strong>
-            <p id="metric-retry-note" class="metric-note">停止重试的文件</p>
+            <p id="metric-retry-note" class="metric-note">等待或停止重试</p>
           </article>
-          <article class="metric-card metric-card-last">
-            <div class="metric-top"><span class="metric-label">最近运行</span><span class="metric-mark green" aria-hidden="true">✓</span></div>
+          <article class="metric-card">
+            <h2 class="metric-label">最近一次备份</h2>
             <strong id="metric-last-run" class="metric-value metric-value-text">—</strong>
-            <p id="metric-last-run-note" class="metric-note">还没有运行摘要</p>
+            <p id="metric-last-run-note" class="metric-note">还没有备份摘要</p>
           </article>
         </section>
 
-        <section class="rotation-panel panel-surface">
-          <div class="section-title"><div><p class="eyebrow">轮换计划</p><h2>每日轮换</h2></div><span id="rotation-note" class="muted small"></span></div>
+        <section class="section rotation-panel" aria-labelledby="rotation-title">
+          <div class="section-title"><h2 id="rotation-title">每日轮换</h2><span id="rotation-note" class="muted small"></span></div>
           <div id="rotation" class="rotation"></div>
         </section>
 
-        <section id="activity" class="activity" aria-live="polite"></section>
-
-        <section class="section">
-          <div class="section-title"><div><p class="eyebrow">目的地</p><h2>目的地状态</h2></div><span id="ledger-time" class="muted small"></span></div>
-          <div class="table-wrap"><table><thead><tr><th scope="col">目的地 / 远端路径</th><th scope="col">状态</th><th scope="col">已备份</th><th scope="col">待传</th><th scope="col">待删远端</th><th scope="col">已删除</th><th scope="col">等待重试</th><th scope="col">停止重试</th></tr></thead><tbody id="destinations"></tbody></table></div>
-          <p class="small muted table-note">统计来自最近一次扫描的账本，不主动扫描源目录或查询网盘。等待和停止重试均包含在待传数量中。</p>
+        <section class="section" aria-labelledby="destinations-title">
+          <div class="section-title"><h2 id="destinations-title">目的地状态</h2><span id="ledger-time" class="muted small"></span></div>
+          <div class="table-wrap" role="region" aria-label="目的地状态统计"><table><thead><tr><th scope="col">目的地</th><th scope="col">状态</th><th scope="col">待传</th><th scope="col">停止重试</th></tr></thead><tbody id="destinations"></tbody></table></div>
+          <p class="small muted table-note">统计来自最近一次扫描；等待和停止重试都计入待传。</p>
         </section>
 
-        <section class="section recent-section">
-          <div class="section-title"><div><p class="eyebrow">最近运行</p><h2>最近运行</h2></div><button class="text-button" id="show-history">查看全部记录 <span aria-hidden="true">↗</span></button></div>
-          <div id="recent-runs"></div>
+        <section class="section" aria-labelledby="recent-runs-title">
+          <div class="section-title"><h2 id="recent-runs-title">最近备份</h2><a class="text-button" id="show-history" href="#history">查看全部记录</a></div>
+          <div id="recent-runs" class="run-list"></div>
         </section>
+      </section>
+
+      <section id="destination-page" class="tab-panel" aria-labelledby="page-title" hidden>
+        <div id="destination-content"></div>
       </section>
 
       <section id="history" class="tab-panel" aria-labelledby="page-title" hidden>
-        <div class="tab-intro"><div><p class="eyebrow">运行历史</p><h2>运行记录</h2><p class="muted">显示日志保留范围内最近 50 次运行，点击记录查看详情。</p></div><label class="select-label" for="history-filter"><span>筛选</span><select id="history-filter" aria-label="筛选运行结果"><option value="all">全部结果</option><option value="attention">需要关注</option><option value="ok">已完成</option></select></label></div>
-        <div id="all-runs"></div>
+        <div class="history-filters" role="group" aria-label="筛选运行记录">
+          <label for="history-filter"><span>运行结果</span><select id="history-filter"><option value="all">全部结果</option><option value="ok">已完成</option><option value="attention">需要关注</option><option value="budget_exhausted">达到预算</option><option value="running">正在运行</option></select></label>
+          <label for="history-destination"><span>目的地</span><select id="history-destination"><option value="all">全部目的地</option></select></label>
+          <label for="history-command"><span>任务类型</span><select id="history-command"><option value="all">全部任务类型</option></select></label>
+        </div>
+        <div id="all-runs" class="run-list"></div>
+      </section>
+
+      <section id="run-page" class="tab-panel" aria-labelledby="page-title" hidden>
+        <a id="back-to-history" class="back-link" href="#history"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m14 6-6 6 6 6"/></svg><span>返回运行记录</span></a>
+        <h2 id="detail-title" class="detail-heading">运行详情</h2>
+        <div id="run-detail"></div>
       </section>
 
       <section id="settings" class="tab-panel" aria-labelledby="page-title" hidden>
-        <div class="tab-intro"><div><p class="eyebrow">配置项</p><h2>配置</h2><p class="muted">调整下一次任务会使用的限速、重试和轮换规则。</p></div></div>
-        <div class="notice info">配置保存后在下一次任务生效。上一份配置保存在原文件名加 <code>.web-backup</code> 的文件中；已有异常暂停和停止重试不会因修改配置而解除。</div>
-        <section id="effective-config-section" class="section effective-section" hidden>
-          <div class="section-title"><div><p class="eyebrow">实际生效</p><h2>当前生效配置</h2></div><span class="tag blue">只读</span></div>
-          <p class="muted small">这里显示 rclone 最终使用的值，已经合并目的地覆盖项。全局默认被覆盖时会标出“有目的地覆盖”。</p>
-          <div id="effective-config"></div>
-        </section>
-        <div id="settings-loading" class="loading-state"><span class="spinner" aria-hidden="true"></span>正在读取配置…</div>
+        <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
+          <a href="#settings/general" data-settings-nav="general" aria-current="page">传输限制</a>
+          <a href="#settings/rotation" data-settings-nav="rotation">轮换规则</a>
+          <a href="#settings/protection" data-settings-nav="protection">重试与保护</a>
+          <a href="#settings/rules" data-settings-nav="rules">文件规则</a>
+        </nav>
+        <p class="settings-note muted">保存后在下一次备份任务生效。修改设置不会解除异常暂停或停止重试。</p>
+        <div id="settings-loading" class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span>正在读取配置…</div>
+        <button type="button" id="settings-retry" hidden>重新读取配置</button>
         <form id="settings-form" hidden>
           <div id="settings-fields" class="settings-grid"></div>
-          <div class="save-bar"><p id="settings-state" class="muted small" role="status" aria-live="polite"></p><button type="button" id="reload-config">重新载入</button><button type="submit" class="primary" id="save-config">保存配置</button></div>
+          <section id="destination-limits" class="section destination-limits" data-settings-panel="general" aria-label="目的地传输覆盖"></section>
+          <div class="save-bar">
+            <p id="settings-state" class="muted small" role="status"></p>
+            <button type="button" id="reload-config">重新载入</button>
+            <button type="button" id="rollback-config" disabled>恢复上一版本</button>
+            <button type="submit" class="primary" id="save-config">检查变更</button>
+          </div>
         </form>
-        <section id="source-filter-section" class="section filter-section" hidden><div class="section-title"><div><p class="eyebrow">源目录规则</p><h2>文件筛选</h2></div><span class="tag blue">只读</span></div><p class="muted small filter-intro">这里显示每个源目录当前实际生效的文件规则。排除规则包含程序内置的默认规则，也包含 <code>config.json</code> 中为该源追加的规则；页面暂不支持修改，调整后请重新载入配置。</p><div id="source-filters"></div></section>
-        <section id="blacklist-section" class="section filter-section" hidden><div class="section-title"><div><p class="eyebrow">上传排除</p><h2>黑名单</h2></div><span id="blacklist-count" class="tag wait">0 条</span></div><p class="muted small filter-intro">这些精确相对路径不会进入 <code>plan</code> / <code>run</code> 的自动上传队列；它们也没有被标记为已上传。手工上传后可用 <code>scripts/reconcile-remote-prefix.py</code> 回填对应前缀。</p><div id="blacklist" class="blacklist-list"></div></section>
-        <section id="mapping-section" class="section mapping-section" hidden><div class="section-title"><div><p class="eyebrow">路径映射</p><h2>源目录与目的地映射</h2></div></div><p class="muted small">这些路径仅供查看。修改路径或账号需在 NAS 编辑配置，并重新核对接管结果。</p><div id="mappings"></div></section>
+        <section id="effective-config-section" class="section effective-section" data-settings-panel="general" hidden>
+          <div class="section-title"><h2>已保存的传输限制</h2></div>
+          <p class="muted section-note">未设置目的地专属值时，使用全局默认值；此处不含单次命令行的临时参数。</p>
+          <div id="effective-config"></div>
+        </section>
+        <section id="source-filter-section" class="section filter-section" data-settings-panel="rules" hidden>
+          <div class="section-title"><h2>源目录筛选</h2><span class="tag">只读</span></div>
+          <p class="muted section-note">这里显示每个源目录实际生效的包含和排除规则。要调整源筛选，请在 NAS 上修改配置并重新核对接管。</p>
+          <div id="source-filters"></div>
+        </section>
+        <section id="blacklist-section" class="section filter-section" data-settings-panel="rules" hidden>
+          <div class="section-title"><h2>上传排除路径</h2><span id="blacklist-count" class="tag">0 条</span></div>
+          <p class="muted section-note">匹配这些相对路径的文件不会自动上传，也不会被记为已备份。</p>
+          <div id="blacklist" class="blacklist-list"></div>
+        </section>
+        <section id="mapping-section" class="section mapping-section" data-settings-panel="rules" hidden>
+          <div class="section-title"><h2>源目录与目的地映射</h2><span class="tag">只读</span></div>
+          <p class="muted section-note">修改映射、账号或远端删除策略，请在 NAS 上操作并核对接管结果。</p>
+          <div id="mappings"></div>
+        </section>
       </section>
 
-      <footer><span id="updated">尚未更新</span><span>页面可见时每 15 秒刷新，后台暂停。</span></footer>
+      <footer class="page-footer"><span id="updated">尚未读取状态</span><span>备份由 NAS 计划任务执行</span></footer>
     </main>
   </div>
 
-  <dialog id="run-dialog" aria-labelledby="detail-title"><div class="dialog-header"><div><p class="eyebrow">运行详情</p><h2 id="detail-title">运行记录</h2></div><button id="close-dialog" aria-label="关闭运行详情">关闭</button></div><div id="run-detail" aria-live="polite"></div></dialog>
+  <dialog id="config-review" aria-labelledby="config-review-title" aria-describedby="config-review-note">
+    <header class="dialog-header"><h2 id="config-review-title">确认配置变更</h2><p id="config-review-note" class="muted">保存后，下一次备份任务会读取新配置。</p></header>
+    <div id="config-review-body" class="review-body"></div>
+    <footer class="dialog-actions"><button type="button" id="cancel-config-review">取消</button><button type="button" class="primary" id="confirm-config-review">保存配置</button></footer>
+  </dialog>
 </body>
 </html>

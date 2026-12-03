@@ -203,7 +203,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not self.authorized():
                 raise WebError("请先输入访问口令", 401)
-            if post and path == "/api/logout":
+            if not post and path == "/api/session":
+                self.respond(200, {"authenticated": True})
+            elif post and path == "/api/logout":
                 cookie = SimpleCookie(self.headers.get("Cookie", ""))
                 if cookie.get("scanner_session"):
                     self.server.sessions.pop(cookie["scanner_session"].value, None)
@@ -214,6 +216,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, self.server.dashboard.config_view())
             elif post and path == "/api/config":
                 self.respond(200, self.server.dashboard.save_config(self.body()))
+            elif not post and path == "/api/config/rollback":
+                self.respond(200, self.server.dashboard.rollback_view())
+            elif post and path == "/api/config/rollback":
+                self.respond(200, self.server.dashboard.rollback_config(self.body()))
             elif not post and path.startswith("/api/runs/"):
                 raw_page = query.get("event_page", ["1"])[0]
                 try:
@@ -227,14 +233,17 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise WebError("页面或接口不存在", 404)
         except WebError as exc:
-            self.respond(exc.status, {"error": str(exc)})
+            payload = {"error": str(exc)}
+            if exc.code:
+                payload["code"] = exc.code
+            self.respond(exc.status, payload)
         except (TimeoutError, socket.timeout):
             self.close_connection = True
             self.respond(408, {"error": "请求接收超时，请重新打开页面"})
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except LockBusy:
-            self.respond(409, {"error": "备份或维护任务正在运行，请等待结束后保存配置"})
+            self.respond(409, {"error": "备份或维护任务正在运行，请等待结束后保存配置", "code": "TASK_BUSY"})
         except (ScannerError, OSError, ValueError, sqlite3.DatabaseError):
             self.respond(503, {"error": "暂时无法读取或保存，请检查本地配置、文件权限及账本状态"})
 

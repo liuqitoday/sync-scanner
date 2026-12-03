@@ -1,22 +1,22 @@
-# NAS 部署与首次运行（0.4.8）
+# NAS 部署与首次运行（0.5.0）
 
 适用于 DS920+、DSM、Python 3.8+ 和 rclone v1.76.0 linux-amd64。每天执行一次脚本，由配置中的 rotation 选择当天目的地。此版本没有文件快照或历史版本。
 
 ## 1. 准备部署文件
 
-本机运行 `python3 scripts/build-release.py` 可生成 `dist/sync-scanner-0.4.8.tar.gz` 及 `.sha256`。压缩包只包含源码、静态页面、测试、示例配置、迁移工具与文档，不包含实际凭据、账本或日志。将包和校验文件复制到 NAS 的备份源以外目录，例如 `/volume1/backup/releases`：
+本机运行 `python3 scripts/build-release.py` 可生成 `dist/sync-scanner-0.5.0.tar.gz` 及 `.sha256`。压缩包只包含源码、静态页面、测试、示例配置、迁移工具与文档，不包含实际凭据、账本或日志。将包和校验文件复制到 NAS 的备份源以外目录，例如 `/volume1/backup/releases`：
 
 ```sh
 cd /volume1/backup/releases
-sha256sum -c sync-scanner-0.4.8.tar.gz.sha256
-tar -xzf sync-scanner-0.4.8.tar.gz
-cd sync-scanner-0.4.8
+sha256sum -c sync-scanner-0.5.0.tar.gz.sha256
+tar -xzf sync-scanner-0.5.0.tar.gz
+cd sync-scanner-0.5.0
 sha256sum -c SHA256SUMS
 ```
 
 首次安装时将解压目录中的 `src`、`scripts`、`docs`、`README.md` 和 `config.example.json` 复制到 `/volume1/backup/sync-scanner`，另建 `bin` 存放经发布 SHA-256 核对的 rclone linux-amd64。无需 pip 或第三方 Python 包。
 
-已有部署升级时先暂停 DSM 的每日任务，等待正在执行的程序结束，使用 [README 的 SQLite backup 方法](../README.md#账本备份与恢复演练) 保存一致账本、config.json 和原 rclone.conf，再替换代码。不要覆盖现有 `config.json`、`rclone.conf`、账本和日志。schema 1/2 在首次写入命令时自动增量迁移为 3；回退旧程序必须使用升级前的一致账本，不能让旧程序打开 schema 3。0.3.0 至 0.4.8 均使用 schema 3，已运行的页面服务需要重启。已迁移成功的 0.4.1 账本可直接由 0.4.8 使用，不需要再次迁移或重新接管。
+已有部署升级时先暂停 DSM 的每日任务，等待正在执行的程序结束，使用 [README 的 SQLite backup 方法](../README.md#账本备份与恢复演练) 保存一致账本、config.json 和原 rclone.conf，再替换代码。不要覆盖现有 `config.json`、`rclone.conf`、账本和日志。schema 1/2 在首次写入命令时自动增量迁移为 3；回退旧程序必须使用升级前的一致账本，不能让旧程序打开 schema 3。0.3.0 至 0.5.0 均使用 schema 3，已运行的页面服务需要重启。已迁移成功的 0.4.1 账本可直接由 0.5.0 使用，不需要再次迁移或重新接管。
 
 ### 0.4.1 账号身份升级
 
@@ -109,6 +109,43 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 `name` 是独立记账和轮换身份，必须各不相同；`remote` 是连接配置，可相同；`remote_base` 是相对于 WebDAV URL 根目录的挂载路径，不能再重复 `/dav`。比如 `homes/alice/a.jpg` 对应 `openlist:/115_open/disk/Synology/DSM/alice/a.jpg`，下一目的地则使用它自己的路径。目的地还可以单独设置 `timeout` / `contimeout`：慢速 OpenList/115 建议 `10m`，其他目的地仍用默认 `5m`。`general.blacklist` 可列出精确的源相对文件路径，跳过已知无法完成的单个文件；它不改变 source 指纹。
 
 同一个 remote 下各目的地的路径不能相同或相互包含，配置检查会拒绝这种情况。目的地失败不会因共用 remote 而直接暂停其他目的地；如果 OpenList 整个服务不可用，其他目的地轮到时也可能各自失败。改变已部署目的地的 remote、URL、user 或 remote_base 后，须重新 adopt 验证新映射；不要沿用旧路径的成功记录。
+
+### 启用目的地级镜像删除
+
+默认所有目的地保留远端副本。需要“本地删除、远端也删除”的目的地（例如阿里云盘、百度网盘）单独增加 `missing_policy` 和 `confirm_delete`，不要改全局 `general.missing_policy`：
+
+```json
+{
+  "name": "aliyun",
+  "remote": "aliyun",
+  "missing_policy": "delete",
+  "confirm_delete": true,
+  "maps": [
+    {"source": "homes", "remote_base": "/Backup/DSM"},
+    {"source": "sharephoto", "remote_base": "/Backup/DSM_SharePhoto"}
+  ]
+}
+```
+
+启用前必须已经满足：
+
+1. 该目的地通过 parity/adopt，且当前 `status` 正常。
+2. 顶层 `change_guard.enabled=true`，并已通过首次 adopt 或 approve-changes 建立可信基准。缺少基准时配置会拒绝 `missing_policy=delete`，run 也会因异常保护暂停。
+3. 至少有一个目的地保持 `keep`（例如 115）作为全量副本。删除意图会覆盖该目的地**所有历史 missing**，不只是启用之后的新删除。
+
+首次切换建议按目的地灰度：
+
+```sh
+# 只读预览；deletable 是历史 missing 的总量，DELETE 是前 N 个路径样例
+/usr/bin/python3 -m sync_scanner -c config.json plan --dest aliyun --limit 50
+
+# 确认数量和路径后，用小预算实际执行；先上传新文件，再删除旧副本
+/usr/bin/python3 -m sync_scanner -c config.json run --dest aliyun   --max-transfer 1G --max-duration 30m
+```
+
+删除批次与上传共用本次 `max_duration` 和轮换日界，但不用流量预算。大批历史 missing 会分多次 run 逐步清完；`status` 的 `deleted` 记录已完成数量，失败路径保持 `missing` 并在下次 run 重试。如果同一文件在删除后又出现在本地，它会重新进入待传队列并补传。要停止后续删除，删除这两个字段即可；已经删除的远端文件不会自动恢复。
+
+删除在每个目的地的上传之后执行。若该目的地待传队列长期占满时长预算，删除会被顺延；临时把本次 `--max-transfer` 调小（例如 `1G`）可以让上传提前停止并留出删除时间，删除本身不占流量预算。
 
 ## 3. 使用正式运行用户做本地预检
 

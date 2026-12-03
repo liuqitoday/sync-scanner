@@ -37,6 +37,16 @@ class TransferResult:
     failure: Optional[Dict] = None
 
 
+@dataclass
+class DeleteResult:
+    returncode: int
+    deleted: Set[str]
+    budget_exhausted: bool = False
+    error: Optional[str] = None
+    failures: Dict = field(default_factory=dict)
+    failure: Optional[Dict] = None
+
+
 def read_failures(path):
     failures = {}
     shared = None
@@ -75,6 +85,33 @@ def remote_path(destination, mapping, rel_path=None):
             raise ScannerError("Unsafe or unsupported relative remote path")
         base = base.rstrip("/") + "/" + rel_path
     return remote + ":" + base
+
+
+def read_deleted(path):
+    """Return only explicit rclone ``Deleted`` records for a delete attempt.
+
+    A file that was already absent is silently skipped by rclone and produces
+    no record. A truncated last line after a crash proves nothing and is not
+    treated as success.
+    """
+    deleted = set()
+    try:
+        stream = open(path, "r", encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return deleted
+    with stream:
+        for line in stream:
+            try:
+                record = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(record, dict) or record.get("level") != "info":
+                continue
+            message = record.get("msg", "")
+            obj = record.get("object")
+            if message == "Deleted" and is_safe_relative_path(obj):
+                deleted.add(obj)
+    return deleted
 
 
 def read_log(path):
@@ -341,6 +378,38 @@ class Rclone:
         code, _, _ = self._execute(arguments + self._common(destination), stdout=subprocess.DEVNULL)
         if code != 0:
             raise ScannerError(self._error("download", destination, code))
+
+    def delete(self, destination, mapping, files_path, log_path, max_seconds):
+        """Delete an explicit list without recursively listing the remote tree.
+
+        ``--files-from-raw`` plus ``--no-traverse`` makes rclone stat only the
+        listed paths. That keeps the daily run from enumerating a large remote
+        tree and also skips files that are already absent.
+        """
+        if not math.isfinite(max_seconds) or max_seconds <= 0:
+            return DeleteResult(10, set(), True, "Remove budget exhausted")
+        try:
+            descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(descriptor)
+        except OSError:
+            raise ScannerError("Cannot create a fresh rclone delete log")
+        g = self.general
+        arguments = [
+            "delete", remote_path(destination, mapping),
+            "--files-from-raw", files_path, "--no-traverse",
+            "--checkers", str(g["checkers"]),
+            "--max-duration", "%.6fs" % max_seconds,
+            "--stats", "0",
+            "--log-file", log_path,
+        ]
+        arguments.extend(self._common(destination, log_level="INFO", retries=1))
+        code, _, _ = self._execute(arguments, stdout=subprocess.DEVNULL,
+                                   timeout=max_seconds + 2)
+        deleted = read_deleted(log_path)
+        failures, shared = read_failures(log_path)
+        return DeleteResult(code, deleted, code in (8, 10),
+                            None if code == 0 else self._error("delete", destination, code),
+                            failures, shared)
 
     def copy(self, source, destination, mapping, files_path, log_path,
              max_bytes, max_seconds):

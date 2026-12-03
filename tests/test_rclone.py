@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from sync_scanner.config import DEFAULT_GENERAL
 from sync_scanner.errors import ConfigError, ScannerError
-from sync_scanner.rclone import Rclone, _iter_json_array, read_failures, read_log, remote_path
+from sync_scanner.rclone import Rclone, _iter_json_array, read_deleted, read_failures, read_log, remote_path
 
 
 class RcloneUnitTests(unittest.TestCase):
@@ -107,6 +107,68 @@ class RcloneUnitTests(unittest.TestCase):
         path.write_text("\n".join(json.dumps(x) for x in records) + '\n{"level":"info",')
         self.assertEqual(read_log(str(path)), ({"照片/x.jpg"}, 30))
         self.assertEqual(read_log(str(self.root / "absent")), (set(), None))
+
+    def test_read_deleted_only_accepts_explicit_safe_records(self):
+        path = self.root / "delete.jsonl"
+        records = [
+            {"level": "info", "msg": "Deleted", "object": "照片/x.jpg"},
+            {"level": "info", "msg": "Deleted", "object": "../unsafe"},
+            {"level": "info", "msg": "Deleted file failed", "object": "not-a-delete.jpg"},
+            {"level": "error", "msg": "Deleted", "object": "error-level.jpg"},
+        ]
+        path.write_text("\n".join(json.dumps(x) for x in records) + '\n{"level":"info","msg":"Deleted",')
+        self.assertEqual(read_deleted(str(path)), {"照片/x.jpg"})
+        self.assertEqual(read_deleted(str(self.root / "absent")), set())
+
+    def test_delete_is_list_limited_and_never_recursively_lists(self):
+        files = self.root / "delete.files"
+        files.write_text("a\nb\n")
+        log = self.root / "delete.jsonl"
+        with mock.patch.object(self.rclone, "_execute", return_value=(0, b"", b"")) as run:
+            result = self.rclone.delete(self.destination, self.mapping, str(files), str(log), 30)
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[:2], ["delete", "test:/backup"])
+        for flag in ("--files-from-raw", "--no-traverse"):
+            self.assertIn(flag, argv)
+        self.assertNotIn("-R", argv)
+        self.assertNotIn("--rmdirs", argv)
+        self.assertEqual(argv[argv.index("--files-from-raw") + 1], str(files))
+        self.assertEqual(argv[argv.index("--checkers") + 1], "2")
+        self.assertEqual(argv[argv.index("--max-duration") + 1], "30.000000s")
+        self.assertEqual(argv[argv.index("--stats") + 1], "0")
+        self.assertEqual(argv[argv.index("--retries") + 1], "1")
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(result.budget_exhausted)
+        self.assertIsNone(result.error)
+
+    def test_delete_reports_partial_evidence_and_budget_exhaustion(self):
+        files = self.root / "delete.files"
+        files.write_text("a\nb\n")
+        log = self.root / "partial.jsonl"
+
+        def execute(arguments, stdout=None, timeout=None):
+            Path(arguments[arguments.index("--log-file") + 1]).write_text(
+                json.dumps({"level": "info", "msg": "Deleted", "object": "a"}) + "\n")
+            return 1, b"", b""
+
+        with mock.patch.object(self.rclone, "_execute", side_effect=execute):
+            result = self.rclone.delete(self.destination, self.mapping, str(files), str(log), 30)
+        self.assertEqual(result.deleted, {"a"})
+        self.assertFalse(result.budget_exhausted)
+        self.assertIn("delete", result.error)
+        with mock.patch.object(self.rclone, "_execute", return_value=(10, b"", b"")):
+            result = self.rclone.delete(self.destination, self.mapping, str(files), str(self.root / "timeout.jsonl"), 1)
+        self.assertTrue(result.budget_exhausted)
+        self.assertEqual(result.returncode, 10)
+
+    def test_delete_requires_a_fresh_log(self):
+        files = self.root / "delete.files"
+        files.write_text("a\n")
+        log = self.root / "existing.jsonl"
+        log.write_text("old evidence\n")
+        with self.assertRaises(ScannerError):
+            self.rclone.delete(self.destination, self.mapping, str(files), str(log), 30)
+        self.assertEqual(log.read_text(), "old evidence\n")
 
     def test_json_array_streams_large_entries_and_rejects_truncation(self):
         entries = [{"Path": "x" * 70000, "Size": 0}, {"Path": "a", "Size": 1}]
@@ -252,6 +314,30 @@ class RcloneWebDAVTests(unittest.TestCase):
         recovered = self.root / "recovered"
         self.rclone.download(self.destination, self.mapping, relative, str(recovered))
         self.assertEqual(recovered.read_bytes(), local.read_bytes())
+
+    def test_real_delete_uses_the_explicit_list_and_skips_absent_files(self):
+        backup = self.remote_root / "backup"
+        (backup / "nested").mkdir()
+        quoted = '照片 "b".txt'
+        for relative in ("a.txt", "nested/b.txt", quoted, "keep.txt"):
+            (backup / relative).write_bytes(b"data")
+        files = self.root / "delete.files"
+        files.write_text("a.txt\nnested/b.txt\n" + quoted + "\nabsent.txt\n")
+        result = self.rclone.delete(self.destination, self.mapping, str(files),
+                                    str(self.root / "delete.jsonl"), 30)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.deleted, {"a.txt", "nested/b.txt", quoted})
+        self.assertFalse((backup / "a.txt").exists())
+        self.assertFalse((backup / "nested/b.txt").exists())
+        self.assertFalse((backup / quoted).exists())
+        self.assertTrue((backup / "keep.txt").exists())
+        self.assertTrue((backup / "nested").is_dir())
+        absent = self.root / "absent.files"
+        absent.write_text("absent.txt\n")
+        result = self.rclone.delete(self.destination, self.mapping, str(absent),
+                                    str(self.root / "absent.jsonl"), 30)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.deleted, set())
 
     def test_real_byte_budget_and_duration_exit_codes(self):
         (self.source / "large").write_bytes(b"x" * 262144)

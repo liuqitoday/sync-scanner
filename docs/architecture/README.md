@@ -31,7 +31,7 @@
 web -> web_data -> status（只读读模型）-> db / change_guard / retry
 ```
 
-`errors`、`paths`、`limits`、`identity`、`diagnostics` 是叶子模块，不得导入同包其他模块。`service` 只能作为编排层，不得成为第二套存储或传输实现。
+`errors`、`paths`、`limits`、`identity`、`diagnostics` 是叶子模块，不得导入同包其他模块。`service` 只能作为编排层，不得成为第二套存储或传输实现。`transfer` 在 run 中调用 `deletion`；删除不暴露独立 CLI 命令，也不改变 `service` 门面。
 
 ## 模块职责与状态所有权
 
@@ -58,6 +58,7 @@ web -> web_data -> status（只读读模型）-> db / change_guard / retry
 | `rotation.py` | 日历轮换选择与日界 | 无 | 只读配置 |
 | `service.py` | 命令级用例门面：plan/parity/adopt/run/verify/status | 无（组装依赖） | 约 70 行；实现委托给工作流模块，工作流只接收该门面 |
 | `planning.py` | 只读 plan 与重试摘要 | 无 | 见 `service.plan` |
+| `deletion.py` | `missing_policy=delete` 目的地的受控远端删除 | `upload.status=deleted` 经 db 访问 | 只处理有成功证据且当前扫描确认缺失的文件；不枚举远端 |
 | `maintenance.py` | 扫描、批准、重试重置等维护用例 | 无 | 从 CLI 移出 |
 | `run_budget.py` | 全局/目的地字节与时长预算 | 无 | 纯对象，无 I/O |
 | `adoption.py` | parity、remote/assume/cloud-sync 接管 | 临时 inventory 表 | 接管事务集中 |

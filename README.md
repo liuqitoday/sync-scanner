@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
 
-**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.4.8**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
+**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.5.0**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
 
 sync-scanner 是一个每天运行一次的本地账本工具：扫描 NAS 的文件元数据，只把新增或变化的文件交给 `rclone` 上传到 WebDAV。它使用 Python 标准库和 SQLite，不要求生产环境执行 `pip install`；CLI 和用户文案以中文为主。
 
@@ -16,7 +16,7 @@ sync-scanner 是一个每天运行一次的本地账本工具：扫描 NAS 的�
 - 每日目的地轮换、异常变更暂停、持久指数退避和目的地冷却。
 - 可选的轻量状态页面，查看统计、运行记录和当前传输进度。
 
-设计边界：本地删除只记为 `missing`，不会删除远端文件；工具不保存内容快照或历史版本；change guard 只比较文件元数据，不能替代快照、版本控制或完整的勒索软件/内容损坏检测。状态页面只应在可信局域网使用，远程访问请使用 SSH 隧道，详见 [SECURITY.md](SECURITY.md)。
+设计边界：本地删除默认只记为 `missing`，不会删除远端文件；目的地可显式设置 `missing_policy=delete` 镜像本地删除。工具不保存内容快照或历史版本；change guard 只比较文件元数据，不能替代快照、版本控制或完整的勒索软件/内容损坏检测。状态页面只应在可信局域网使用，远程访问请使用 SSH 隧道，详见 [SECURITY.md](SECURITY.md)。
 
 ## 快速开始
 
@@ -106,7 +106,8 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 | `max_file_size` | `null`，默认不限；可显式设为 `10G` 等 |
 | `log_keep` | `30`，保留的运行日志数量配置 |
 | `stale_lock_seconds` | `21600`，辅助识别残留锁；不允许强抢仍被占用的系统锁 |
-| `missing_policy` | `keep`，保留远端文件 |
+| `missing_policy` | `keep`，全局默认；目的地可覆盖为 `delete`，详见[目的地级删除策略](#目的地级删除策略) |
+| `confirm_delete` | 目的地级；`missing_policy=delete` 时必须显式设为 `true` |
 
 大小后缀按 1024 进制解析；预算和时长必须大于 0。destination 可设置自己的 `bwlimit`、`max_transfer`、`max_duration`、`timeout`、`contimeout`。目的地预算是全局预算之外的额外上限，不会扩大本次 run 的总额度。`20G` 是单次运行预算，手动重复执行会重新取得额度；它不是跨运行累计的每日配额。给慢速 WebDAV 端点单独放大 `timeout` 不会拖慢其他目的地。
 
@@ -116,7 +117,37 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 
 source 支持 `include` 和 `exclude` glob 数组。默认剪枝 `@eaDir`、`#recycle`、`@tmp`、`@synoconfd`、`.stfolder`。不默认排除 `.git`、`node_modules` 或其他用户数据；需要时显式加入。无 `/` 的规则按任意层级的名称匹配，带 `/` 的规则按相对路径匹配，`**` 可跨目录，尾部 `/` 表示目录。`include` 为空时包含全部符合条件的普通文件。符号链接不跟随。`general.blacklist` 是独立于 source 指纹的精确文件黑名单，适合临时跳过已知会让远端失败的大文件；不要把它和 source.exclude 混用（后者会改变指纹并触发重新接管）。
 
-未知配置项会报错。v1 不实现 `hash_on_mtime_change=true`、`missing_policy=archive/delete`、通知命令钩子、并行目的地或任意 rclone 参数注入；这些选项不能静默启用。
+未知配置项会报错。v1 不实现 `hash_on_mtime_change=true`、全局 `missing_policy=delete`、`missing_policy=archive`、通知命令钩子、并行目的地或任意 rclone 参数注入；这些选项不能静默启用。远端删除只允许在单个 destination 上显式开启。
+
+### 目的地级删除策略
+
+默认所有目的地都是 `keep`：本地删除只记录 `missing`，远端副本保留。若某个目的地需要与本地保持一致（本地删除后远端也删除），只为该目的地增加两个字段：
+
+```json
+{
+  "name": "aliyun",
+  "remote": "aliyun",
+  "missing_policy": "delete",
+  "confirm_delete": true,
+  "maps": [
+    { "source": "homes", "remote_base": "/Backup/DSM" },
+    { "source": "sharephoto", "remote_base": "/Backup/DSM_SharePhoto" }
+  ]
+}
+```
+
+典型用法是 115 保持默认 `keep` 作为全量副本，阿里云盘和百度网盘设为 `delete`。启用 `delete` 的配置必须同时满足：
+
+- `confirm_delete: true`；
+- 全局 `change_guard.enabled: true`。异常变更保护会在大批文件同时消失时阻断整次 run，避免挂载错误或误删级联到远端。
+
+删除范围严格受账本约束：只删除本工具对该目的地有成功上传或接管记录、且当前扫描确认本地缺失的文件。目标远端路径、source 根、筛选规则或映射指纹变化后，旧记录不再匹配，不会删除。以下情况一律不删除：`general.blacklist` 中的文件、当前扫描无法完整读取的子树、本地文件在删除前重新出现、目的地尚未通过 parity/adopt、目的地处于重试冷却或停止状态、异常变更保护已暂停。
+
+`plan` 会先在 `deletable` 中给出数量，并用 `DELETE` 列出前 N 个样例路径；核对后执行 `run`。每个目的地先完成上传，再删除旧路径，因此重命名会先上传新副本。删除失败的路径保持 `missing` 并记录错误，下次 run 自动重试；成功删除记为 `deleted`，不再重试。文件若在删除后重新出现在本地，会重新进入待传队列并补传。
+
+删除和上传共用本次 `max_duration`，但不消耗流量预算。若某个目的地的待传队列长期占满时长预算，删除会顺延；可临时调小 `--max-transfer`（例如 `--max-transfer 1G`）让本次 run 提前停止上传并转入删除阶段，或为单次维护运行提高 `--max-duration`。
+
+边界：删除只覆盖账本中有成功证据的文件，不会为了寻找“远端独有”文件而递归列举远端；接管时记为 `remote_only` 的文件保持不动。删除按账本路径执行，不比对远端当前内容，因此同一 `remote_base` 不能让其他程序同时写入。`rclone delete` 只删除文件，不清理空目录。工具没有本地删除后的观察期，检测到缺失的当次 run 就会执行删除；如果本地删除属于误操作，应先从回收站或 115 全量副本恢复，而不是依赖云端回收站。
 
 ## 每日轮换目的地
 
@@ -186,7 +217,7 @@ source 支持 `include` 和 `exclude` glob 数组。默认剪枝 `@eaDir`、`#re
 
 从旧版本升级时，首次写入命令会把 schema 1/2 账本迁移到 schema 3，保留已有各目的地上传记录和已有保护基准。只读 plan 不迁移账本。旧账本首次启用保护会因缺少基准而暂停预演；确认当前本地文件正常后，按上述 plan → approve-changes 流程建立基准即可，无需重新接管全部远端。全新安装通常在首次 adopt 时建立基准；如果在 adopt 前已执行 run 并锁定暂停，仍需显式批准解除。
 
-该功能检测的是元数据异常，不能识别所有勒索或损坏。低于阈值的零散修改，以及大小和 mtime 都保持原值的内容损坏，可能不会被发现；轮换也不提供历史内容恢复。本次没有实现快照、历史版本或远端自动删除。
+该功能检测的是元数据异常，不能识别所有勒索或损坏。低于阈值的零散修改，以及大小和 mtime 都保持原值的内容损坏，可能不会被发现；轮换也不提供历史内容恢复。本次没有实现快照或历史版本；远端删除只对显式配置 `missing_policy=delete` 的目的地生效。
 
 ## rclone 凭据与路径
 
@@ -425,7 +456,7 @@ sha256sum \
 
 ## 开发验证
 
-最近一次本地验证（0.4.8）为 **286 项测试、272 项通过、14 项真实 rclone 集成测试因未设置测试二进制而跳过**；完整记录见 [验证记录](docs/VALIDATION.md)。从仓库目录运行标准库测试：
+最近一次本地验证（0.5.0）为 **306 项测试全部通过，包含真实 rclone 1.76.0 WebDAV 端到端集成测试**；完整记录见 [验证记录](docs/VALIDATION.md)。从仓库目录运行标准库测试：
 
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v

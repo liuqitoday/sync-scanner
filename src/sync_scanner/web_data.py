@@ -119,7 +119,8 @@ def compact_summary(value):
         if not isinstance(data, dict):
             continue
         result["destinations"][name] = {key: data[key] for key in (
-            "planned", "uploaded", "bytes", "failed", "remaining", "pending", "retry_waiting", "retry_stopped",
+            "planned", "uploaded", "bytes", "failed", "remaining", "pending", "deleted",
+            "delete_failed", "delete_deferred", "retry_waiting", "retry_stopped",
             "next_retry_at", "retry_destination", "blocked", "paused") if key in data}
     guard = value.get("change_guard", {})
     guard = guard if isinstance(guard, dict) else {}

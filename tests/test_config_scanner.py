@@ -41,6 +41,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(result["general"]["upload_order"], "path")
         self.assertEqual(result["general"]["blacklist"], [])
         self.assertEqual(result["sources"][0]["exclude"], list(DEFAULT_EXCLUDES))
+        self.assertEqual(result["destinations"][0]["missing_policy"], "keep")
+        self.assertFalse(result["destinations"][0]["confirm_delete"])
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["config.json"])
 
     def test_deep_json_is_reported_as_a_configuration_error(self):
@@ -201,6 +203,38 @@ class ConfigTests(unittest.TestCase):
             config["general"]["blacklist"] = value
             with self.subTest(value=value), self.assertRaises(ConfigError):
                 self.load(config)
+
+    def test_destination_delete_policy_needs_confirmation_and_guard(self):
+        destination = self.config["destinations"][0]
+        destination["missing_policy"] = "delete"
+        with self.assertRaises(ConfigError):
+            self.load()
+        destination["confirm_delete"] = True
+        with self.assertRaises(ConfigError):
+            self.load()
+        self.config["change_guard"] = {"enabled": True}
+        result = self.load()
+        self.assertEqual(result["destinations"][0]["missing_policy"], "delete")
+        self.assertTrue(result["destinations"][0]["confirm_delete"])
+
+    def test_destination_missing_policy_rejects_ambiguous_values(self):
+        for destination_update in (
+                {"missing_policy": "archive"},
+                {"missing_policy": None},
+                {"missing_policy": "keep", "confirm_delete": True},
+                {"missing_policy": "delete", "confirm_delete": "yes"},
+                {"missing_policy": "delete", "confirm_delete": False},
+        ):
+            config = copy.deepcopy(self.config)
+            config["destinations"][0].update(destination_update)
+            config["change_guard"] = {"enabled": True}
+            with self.subTest(update=destination_update), self.assertRaises(ConfigError):
+                self.load(config)
+
+    def test_global_delete_policy_is_still_rejected(self):
+        self.config["general"]["missing_policy"] = "delete"
+        with self.assertRaises(ConfigError):
+            self.load()
 
     def test_destination_timeout_must_be_positive(self):
         for key in ("timeout", "contimeout"):

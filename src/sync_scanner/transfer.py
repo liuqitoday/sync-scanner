@@ -3,6 +3,7 @@
 import os
 import time
 
+from . import deletion
 from .config import parse_size
 from .diagnostics import classify_error
 from .domain import selected_sources, unchanged
@@ -85,7 +86,8 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
     max_file = parse_size(general["max_file_size"]) if general.get("max_file_size") else None
     for report in result["destinations"].values():
         report.update({"planned_bytes": report["bytes"], "bytes": 0, "uploaded": 0, "failed": 0,
-                       "deferred": report["planned"], "errors": [], "budget_exhausted": False, "retry_batches": 0})
+                       "deferred": report["planned"], "errors": [], "budget_exhausted": False, "retry_batches": 0,
+                       "deleted": 0, "delete_failed": 0, "delete_deferred": 0, "delete_skipped": 0})
     for dest in destinations:
         report = result["destinations"][dest["name"]]
         budget.start_destination(dest)
@@ -283,6 +285,13 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                 report["deferred"] = max(0, report["planned"] - report["uploaded"] - report["failed"])
                 return result
             service.db.persist_observation(selected_sources(service.config, destinations))
+        # Deletions run after uploads so a rename uploads its new path before
+        # the old remote copy disappears. A destination-level transport abort
+        # suppresses destructive work for this run.
+        if not abort_destination:
+            removed = deletion.run_destination(service, dest, budget, report)
+            budget_hit = budget_hit or removed["budget_exhausted"]
+            had_failure = had_failure or bool(report["delete_failed"])
         report["failed"] = max(len(failed), summary["retry_stopped"])
         if report["blocked"]:
             report["failed"] = max(report["failed"], report["planned"] - report["uploaded"])

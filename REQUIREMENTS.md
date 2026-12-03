@@ -225,7 +225,7 @@ Cloud Sync 虽然不提供“导入/导出状态”的功能，但它自己的 S
 1. **正常运行时绝不列远端树**：只使用 `rclone copy --files-from-raw --no-traverse`，按文件逐个 HEAD，不做递归 PROPFIND。
 2. **判断“已上传”依靠本地 manifest，不依赖远端 mtime**：纯 WebDAV 不支持设置 mtime，远端时间不可信。
 3. **先记账后上传，还是先上传后记账？** 必须先上传成功、再提交状态。中途崩溃最多导致下一轮重传同一批文件，绝不允许“记了账但没传”。
-4. **默认不删除远端**：本地删除只记录为 missing，不触发远端删除。
+4. **默认不删除远端**：本地删除只记录为 missing；只有 destination 显式配置 `missing_policy=delete`（且 `confirm_delete=true`、启用 change guard）时才镜像删除。
 5. **路径映射必须与 Cloud Sync 现有布局一致**：否则会被当成“新文件”全部重传。
 
 ---
@@ -327,7 +327,7 @@ Cloud Sync 虽然不提供“导入/导出状态”的功能，但它自己的 S
 - 若文件 mtime 变化但 size 相同，且配置 `hash_on_mtime_change = true`，则计算本地哈希并与 manifest 中记录的上次哈希比较；相同则只更新 mtime，不重传（MAY）。
 - 若 `size` 相同、`mtime_ns` 相同，但文件内容被原地改写且时间被回拨（极端情况），默认检测不到；文档必须声明该限制。
 - 新增文件即使 mtime 很旧也必须上传（以 manifest 是否存在为准）。
-- `missing` 默认**不删除远端**；仅在状态中记录。可选 `missing_policy = keep|archive|delete`，默认 `keep`。
+- `missing` 默认**不删除远端**；仅在状态中记录。全局 `missing_policy` 只允许 `keep`。destination 级 `missing_policy = keep|delete` 默认继承 `keep`；`delete` 必须同时设置 `confirm_delete=true` 并要求 `change_guard.enabled=true`。`archive` 不实现。
 
 ### 5.6 预演（plan，FR-6，MUST）
 
@@ -377,9 +377,10 @@ Cloud Sync 虽然不提供“导入/导出状态”的功能，但它自己的 S
 ### 5.9 删除与重命名（FR-9，MUST/SHOULD）
 
 - 本地删除：默认保留远端文件，记录 missing；`status` 查询可见。
-- 可选 `missing_policy=archive`（SHOULD）：在确认本地缺失超过 N 天后，把远端文件移动到 `_deleted/<date>/<rel_path>`（使用 `rclone moveto`），而不是删除。
-- `missing_policy=delete`（MAY）必须显式开启，并带二次确认配置。
-- 重命名：v1 视为“新路径上传 + 旧路径 missing”。可选 inode 检测（MAY）：若 inode 匹配且旧路径消失，可只上传新路径并记录旧路径为 renamed；不自动删除远端旧文件。
+- `archive` 不实现；配置 `missing_policy=archive` 必须拒绝。
+- destination 级 `missing_policy=delete`（MAY）：必须显式设置 `confirm_delete=true`，并要求 `change_guard.enabled=true`；只影响该目的地。只删除账本中有该映射和当前版本成功上传/接管记录、且当前完整扫描确认缺失的文件。`plan` 先显示 `deletable` 和样例路径，`run` 在上传后执行删除；删除失败保持 missing 并在下次 run 重试。
+- 删除使用 `rclone delete --files-from-raw --no-traverse`，不递归枚举远端；不删除 `remote_only`、黑名单文件、当前不可读子树中的文件或删除前重新出现的文件。成功删除记为 `deleted`；同版本文件重新出现时重新上传。
+- 重命名：视为“新路径上传 + 旧路径 missing”。delete 目的地在上传成功后删除旧路径；keep 目的地保留旧远端文件。不实现 inode 重命名检测。
 - 任何情况下不得因为本地路径暂时不可访问（挂载失败、权限错误）而把文件判为 missing 并删除远端。
 
 ### 5.10 带宽、流量与时间预算（FR-10，MUST）
@@ -807,8 +808,8 @@ rclone copy "<local_root>" "<remote>:<remote_base>" \
 | AC-5 | 重启 NAS 后 run：无递归 PROPFIND；无变化时上传 0 |
 | AC-6 | 上传中 kill -9；重跑只补传未完成文件，无重复 |
 | AC-7 | 一个 destination 凭据错误时，另一个成功；失败文件下一轮重试 |
-| AC-8 | 本地删除文件后，远端仍在；status 显示 missing |
-| AC-9 | 重命名后，新路径上传，旧远端保留，status 可见 |
+| AC-8 | keep 目的地本地删除后远端仍在，status 显示 missing；delete 目的地删除后显示 deleted |
+| AC-9 | 重命名后新路径上传；keep 目的地保留旧远端，delete 目的地上传成功后删除旧路径 |
 | AC-10 | 带宽限制生效（实测不超过配置值） |
 | AC-11 | 预算用尽时停止，退出 8，剩余 pending |
 | AC-12 | 日志不含密码；rclone.conf 权限 600 |

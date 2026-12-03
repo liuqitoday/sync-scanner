@@ -75,11 +75,12 @@ def _open_relative_directory(root_fd, relative):
         raise
 
 
-def safe_stat(root, rel_path):
-    """Stat an ordinary file after rejecting every symlink below source root.
+def stat_if_exists(root, rel_path):
+    """Stat an ordinary file, returning None only when it is definitively absent.
 
     Directory descriptors anchor lookups even if a parent is concurrently
-    renamed. This function does not open or read the file's contents.
+    renamed. Any unreadable parent, unsafe type or permission failure raises
+    ScannerError so callers must not infer a deletion from an incomplete check.
     """
     if not is_safe_relative_path(rel_path):
         raise ScannerError("不安全或不支持的相对路径: {!r}".format(rel_path))
@@ -87,8 +88,11 @@ def safe_stat(root, rel_path):
     parent_fd = None
     try:
         parent, _, basename = rel_path.rpartition("/")
-        parent_fd = _open_relative_directory(root_fd, parent)
-        metadata = os.stat(basename, dir_fd=parent_fd, follow_symlinks=False)
+        try:
+            parent_fd = _open_relative_directory(root_fd, parent)
+            metadata = os.stat(basename, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
         if not stat.S_ISREG(metadata.st_mode):
             raise ScannerError("路径不是普通文件或已变为符号链接: {!r}".format(rel_path))
         return FileInfo(rel_path, metadata.st_size, metadata.st_mtime_ns, metadata.st_ino)
@@ -98,6 +102,14 @@ def safe_stat(root, rel_path):
         if parent_fd is not None:
             os.close(parent_fd)
         os.close(root_fd)
+
+
+def safe_stat(root, rel_path):
+    """Stat an ordinary file and fail when it is absent or cannot be verified."""
+    info = stat_if_exists(root, rel_path)
+    if info is None:
+        raise ScannerError("无法安全读取文件元数据 {!r}: 文件不存在".format(rel_path))
+    return info
 
 
 @contextmanager

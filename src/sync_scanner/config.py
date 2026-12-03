@@ -398,12 +398,22 @@ def _validate_destinations(value, source_names):
     remote_targets = {}
     for destination_value in destination_values:
         dest = dict(_object(destination_value, "destination"))
-        _keys(dest, ("name", "remote", "maps") + DESTINATION_LIMIT_KEYS, "destination")
+        _keys(dest, ("name", "remote", "maps", "missing_policy", "confirm_delete")
+              + DESTINATION_LIMIT_KEYS, "destination")
         name = _name(dest.get("name"), "destination.name")
         if name in destination_names:
             raise ConfigError("destination.name 重复: {}".format(name))
         destination_names.add(name)
         dest["remote"] = _name(dest.get("remote"), "destination.remote")
+        dest.setdefault("missing_policy", "keep")
+        if dest["missing_policy"] not in ("keep", "delete"):
+            raise ConfigError("destination.%s.missing_policy 必须是 keep 或 delete" % name)
+        dest.setdefault("confirm_delete", False)
+        _boolean(dest["confirm_delete"], "destination.%s.confirm_delete" % name)
+        if dest["missing_policy"] == "delete" and dest["confirm_delete"] is not True:
+            raise ConfigError("destination.%s 使用 missing_policy=delete 时必须显式设置 confirm_delete=true" % name)
+        if dest["missing_policy"] == "keep" and dest["confirm_delete"] is True:
+            raise ConfigError("destination.%s 只有 missing_policy=delete 时才允许 confirm_delete=true" % name)
         _budget_options(dest, "destination " + name)
         maps = dest.get("maps")
         if not isinstance(maps, list) or not maps:
@@ -480,7 +490,12 @@ def validate_config(config, config_path):
     sources, source_names = _validate_sources(config.get("sources"), base)
     destinations = _validate_destinations(config.get("destinations"), source_names)
     _validate_path_layout(general, sources)
+    change_guard = _change_guard(config.get("change_guard", {}))
+    for dest in destinations:
+        if dest["missing_policy"] == "delete" and not change_guard["enabled"]:
+            raise ConfigError("destination.%s 使用 missing_policy=delete 时必须启用 change_guard.enabled，"
+                              "以避免异常缺失或挂载错误级联删除远端文件" % dest["name"])
     return {"general": general, "sources": sources, "destinations": destinations,
             "rotation": _rotation(config.get("rotation", {}), destinations),
             "retry": _retry(config.get("retry", {})),
-            "change_guard": _change_guard(config.get("change_guard", {}))}
+            "change_guard": change_guard}

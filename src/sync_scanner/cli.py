@@ -106,10 +106,14 @@ def _print(result, as_json):
         print("  %s: files=%d skipped=%d errors=%d elapsed=%.3fs" %
               (name, source.get("files", 0), source.get("skipped", 0), source.get("errors", 0), source.get("elapsed", 0)))
     for name, dest in result.get("destinations", {}).items():
-        fields = ("planned", "uploaded", "bytes", "retries", "pending", "ok", "missing", "checked", "passed", "failed", "deferred", "remote_only", "blocked", "retry_waiting", "retry_stopped", "retry_batches")
+        fields = ("planned", "uploaded", "bytes", "retries", "pending", "ok", "missing", "deleted",
+                  "deletable", "delete_failed", "delete_deferred", "delete_skipped", "checked", "passed",
+                  "failed", "deferred", "remote_only", "blocked", "retry_waiting", "retry_stopped", "retry_batches")
         print("  %s: %s" % (name, " ".join("%s=%s" % (key, dest[key]) for key in fields if key in dest)))
         for path in dest.get("files", []):
             print("    %s/%s (%s bytes; %s)" % (path["source"], path["path"], path["size"], path["reason"]))
+        for path in dest.get("delete_files", []):
+            print("    DELETE %s/%s (%s bytes)" % (path["source"], path["path"], path["size"]))
         for source, detail in dest.get("sources", {}).items():
             if "matched" in detail:
                 print("    %s: matched=%s local_only=%s remote_only=%s size_mismatch=%s" %

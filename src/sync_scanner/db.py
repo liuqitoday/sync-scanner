@@ -250,6 +250,11 @@ class Manifest:
             self.conn.execute("UPDATE upload SET status='missing' WHERE status='ok' AND file_id IN (SELECT id FROM file WHERE present=0)")
             self.conn.execute("""UPDATE upload SET status='ok' WHERE status='missing' AND uploaded_at IS NOT NULL
               AND file_id IN (SELECT id FROM file WHERE present=1 AND file.size=upload.size AND file.mtime_ns=upload.mtime_ns)""")
+            # A destination that mirrors deletions has no remote copy left.
+            # If the same file appears locally again, it must be uploaded
+            # again instead of reusing the old "deleted" evidence.
+            self.conn.execute("""UPDATE upload SET status='pending',last_error=NULL
+              WHERE status='deleted' AND file_id IN (SELECT id FROM file WHERE present=1)""")
 
     def candidates(self, source, dest, sig, after=None, limit=-1, order="path", blacklist=()):
         """The sole diff implementation for both preview and execution.
@@ -298,6 +303,54 @@ class Manifest:
           """ + blacklist_sql + " " + cursor + " " + ordering + " LIMIT ?",
                                  (sid, did, sig, source["name"]) + blacklist_values + cursor_values + (limit,))
 
+    def _deletion_scope(self, source, dest, sig, blacklist):
+        """Shared predicate for deletion previews and execution.
+
+        A candidate must have durable copy evidence for this exact mapping and
+        version, must be absent from the current complete scan, and must not be
+        inside a subtree that could not be read. The observed/scan_error tables
+        are populated by the caller for both plan and run, so preview and
+        execution use the same rule.
+        """
+        sid, did = self.ids(source["name"], dest["name"])
+        blacklist_sql, blacklist_values = blacklist_clause("f.rel_path", blacklist)
+        where = """f.source_id=? AND u.dest_id=? AND u.fingerprint=?
+          AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL
+          AND u.size=f.size AND u.mtime_ns=f.mtime_ns
+          AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.source=? AND o.rel_path=f.rel_path)
+          AND NOT EXISTS(SELECT 1 FROM scan_error e WHERE e.source=? AND
+            (e.prefix='' OR f.rel_path=e.prefix OR substr(f.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))""" + blacklist_sql
+        return where, (sid, did, sig, source["name"], source["name"]) + blacklist_values
+
+    def deletion_candidates(self, source, dest, sig, limit=-1, blacklist=(), after=None):
+        """Files whose remote copy may be deleted under missing_policy=delete.
+
+        ``after`` is a rel_path cursor so one permanently failing path cannot
+        block every later path in the same run.
+        """
+        where, values = self._deletion_scope(source, dest, sig, blacklist)
+        cursor, cursor_values = ("", ()) if after is None else (" AND f.rel_path>?", (after,))
+        return self.conn.execute("""SELECT f.id AS file_id,f.rel_path,f.size,f.mtime_ns,
+          u.status AS upload_status,u.last_error
+          FROM file f JOIN upload u ON u.file_id=f.id WHERE """ + where + cursor +
+                                 " ORDER BY f.rel_path LIMIT ?", values + cursor_values + (limit,))
+
+    def deletable_count(self, source, dest, sig, blacklist=()):
+        where, values = self._deletion_scope(source, dest, sig, blacklist)
+        return self.conn.execute("SELECT count(*) FROM file f JOIN upload u ON u.file_id=f.id WHERE "
+                                 + where, values).fetchone()[0]
+
+    def mark_deleted(self, file_id, dest_id):
+        """Commit one confirmed remote deletion; returns whether state changed."""
+        cursor = self.conn.execute("""UPDATE upload SET status='deleted',last_error=NULL
+          WHERE file_id=? AND dest_id=? AND status='missing'""", (file_id, dest_id))
+        return cursor.rowcount
+
+    def mark_delete_error(self, file_id, dest_id, message):
+        self.conn.execute("""UPDATE upload SET last_error=?
+          WHERE file_id=? AND dest_id=? AND status IN ('ok','missing')""",
+                          (message, file_id, dest_id))
+
     def missing_count(self, source_name):
         """Count locally known files absent from the current complete scan."""
         return self.conn.execute("""SELECT count(*) FROM file f JOIN source s ON s.id=f.source_id
@@ -325,9 +378,12 @@ class Manifest:
         blacklist_sql, blacklist_values = blacklist_clause("f.rel_path", blacklist)
         ok_test = ("f.present=1 AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL"
                    " AND f.size=u.size AND f.mtime_ns=u.mtime_ns")
+        missing_test = "f.present=0 AND (u.status IS NULL OR u.status!='deleted')"
+        deleted_test = "f.present=0 AND u.status='deleted'"
         return self.conn.execute(
             "SELECT COUNT(*) AS total,"
-            " COALESCE(SUM(CASE WHEN f.present=0 THEN 1 ELSE 0 END),0) AS missing,"
+            " COALESCE(SUM(CASE WHEN " + missing_test + " THEN 1 ELSE 0 END),0) AS missing,"
+            " COALESCE(SUM(CASE WHEN " + deleted_test + " THEN 1 ELSE 0 END),0) AS deleted,"
             " COALESCE(SUM(CASE WHEN COALESCE((" + ok_test + "),0)=1 THEN 1 ELSE 0 END),0) AS ok_count,"
             " COALESCE(SUM(CASE WHEN f.present=1 AND COALESCE((" + ok_test + "),0)=0"
             " AND u.status='error' THEN 1 ELSE 0 END),0) AS failed"
@@ -384,7 +440,8 @@ class Manifest:
                               (time.time(), result["status"], sum(s.get("files", 0) for s in result.get("sources", {}).values()),
                                result.get("new_count", 0), result.get("changed_count", 0), result.get("missing_count", 0),
                                sum(d.get("uploaded", 0) for d in dests.values()), sum(d.get("bytes", 0) for d in dests.values()),
-                               sum(d.get("failed", 0) for d in dests.values()) + sum(s.get("errors", 0) for s in result.get("sources", {}).values()),
+                               sum(d.get("failed", 0) + d.get("delete_failed", 0) for d in dests.values())
+                               + sum(s.get("errors", 0) for s in result.get("sources", {}).values()),
                                json.dumps(result, ensure_ascii=False), run_id))
             for name, data in dests.items():
                 did = self.conn.execute("SELECT id FROM destination WHERE name=?", (name,)).fetchone()[0]

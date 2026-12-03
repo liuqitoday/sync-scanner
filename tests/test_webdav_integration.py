@@ -239,6 +239,42 @@ class WebDAVCLIIntegrationTests(unittest.TestCase):
         self.assertTrue(any(call[0] == "lsjson" and "-R" in call for call in self.invocations()))
         self.assertFalse(any(call[0] in ("copy", "copyto", "move", "sync") for call in self.invocations()))
 
+    def test_delete_policy_mirrors_one_destination_and_keeps_the_other(self):
+        self.config["change_guard"] = {"enabled": True, "max_affected_files": 1000,
+                                       "max_affected_ratio": 0.10, "min_affected_files": 20}
+        self.config["destinations"][1].update(missing_policy="delete", confirm_delete=True)
+        self.save_config()
+        self.initialize()
+        self.cli("run")
+        (self.local_sources["homes"] / "deleted.txt").unlink()
+
+        plan = self.cli("plan", "--limit", "20")
+        self.assertEqual(plan["destinations"]["first"]["deletable"], 0)
+        self.assertEqual(plan["destinations"]["second"]["deletable"], 1)
+        self.assertEqual([item["path"] for item in plan["destinations"]["second"]["delete_files"]],
+                         ["deleted.txt"])
+
+        result = self.cli("run")
+        self.assertEqual(result["destinations"]["first"]["deleted"], 0)
+        self.assertEqual(result["destinations"]["second"]["deleted"], 1)
+        self.assertEqual(self.remote_path("first", "homes", "deleted.txt").read_bytes(), b"keep-on-remote")
+        self.assertFalse(self.remote_path("second", "homes", "deleted.txt").exists())
+        self.assertEqual(self.remote_path("second", "homes", "remote-only.txt").read_bytes(), b"retain")
+
+        status = self.cli("status")
+        self.assertEqual((status["destinations"]["first"]["missing"], status["destinations"]["first"]["deleted"]), (1, 0))
+        self.assertEqual((status["destinations"]["second"]["missing"], status["destinations"]["second"]["deleted"]), (0, 1))
+
+        deletes = [call for call in self.invocations() if call[0] == "delete"]
+        self.assertEqual(len(deletes), 1)
+        self.assertIn("--files-from-raw", deletes[0])
+        self.assertIn("--no-traverse", deletes[0])
+        self.assertNotIn("-R", deletes[0])
+
+        calls_before = len(self.invocations())
+        self.cli("run")
+        self.assertEqual(len(self.invocations()), calls_before, "repeated run deleted or transferred again")
+
     def test_complete_incremental_workflow_and_offline_noop(self):
         self.initialize()
         before = self.snapshot(self.root)

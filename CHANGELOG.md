@@ -4,9 +4,22 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
+### 新增
+
+- destination 级 `missing_policy=delete`：本地删除后同步删除该目的地的远端副本，其他目的地继续保留。115 可保持默认 `keep` 作为全量副本，阿里云盘和百度网盘可设为 `delete` 镜像本地删除。
+- `confirm_delete=true` 和 `change_guard.enabled=true` 是启用删除的硬性前置条件；异常缺失、挂载错误和大规模删除在接触远端前被阻断。
+- plan 新增 `deletable` 和 `DELETE` 样例路径；run 摘要新增 `deleted`、`delete_failed`、`delete_deferred`、`delete_skipped`；status/页面新增 `deleted` 统计。
+- 删除使用 `rclone delete --files-from-raw --no-traverse`，只处理账本中有成功上传/接管证据且当前扫描确认缺失的文件，不递归枚举远端。失败文件保持 `missing` 并在下次 run 自动重试；同版本文件重新出现时重新上传。
+
+### 变更
+
+- 本地删除的默认行为保持不变（`keep`）；全局 `missing_policy=delete` 和 `archive` 继续拒绝，删除只能按 destination 显式开启。
+
 ### 工程
 
-- 架构治理：提取 `paths` / `limits` / `identity` / `diagnostics` / `schema` 等单一职责模块，拆分 `Service` 工作流，收拢状态查询到 `Manifest`，并加入 AST 依赖矩阵、页面/发布契约和 CSS token/对比度检查。详见 `docs/architecture/` 与 `docs/adr/`。
+- 新增 `deletion` 工作流模块，由 `transfer` 在 run 中调用；`planning` 复用同一候选规则生成只读预览。更新架构依赖矩阵和模块地图。
 
 ## [0.4.8] - 2026-12-01
 

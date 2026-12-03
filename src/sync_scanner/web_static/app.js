@@ -63,9 +63,9 @@ function renderActivity(data) {
   const active = data.current, guard = data.ledger?.change_guard;
   if (data.busy) {
     const a = active?.activity || {};
-    const names = {starting: "任务正在启动", scanning: "正在扫描本地文件", adopting: "正在接管已有备份", checking: "正在校验路径映射", verifying: "正在校验备份", approving: "正在核对变更", resetting: "正在重置重试", uploading: "正在上传", waiting: "等待下次重试", finished: "正在完成任务"};
+    const names = {starting: "任务正在启动", scanning: "正在扫描本地文件", adopting: "正在接管已有备份", checking: "正在校验路径映射", verifying: "正在校验备份", approving: "正在核对变更", resetting: "正在重置重试", uploading: "正在上传", deleting: "正在删除远端副本", waiting: "等待下次重试", finished: "正在完成任务"};
     panel.append(node("h2", `${names[a.phase] || "备份或维护任务正在运行"}${a.destination ? " · " + a.destination : ""}`));
-    panel.append(node("p", a.phase === "waiting" ? `下次允许重试：${date(a.next_retry_at)}` : a.phase === "uploading" ? `源目录：${a.source || "—"}，第 ${a.batch || "—"} 批` : "任务运行期间仍可查看页面，配置保存暂时停用。"));
+    panel.append(node("p", a.phase === "waiting" ? `下次允许重试：${date(a.next_retry_at)}` : a.phase === "uploading" ? `源目录：${a.source || "—"}，第 ${a.batch || "—"} 批` : a.phase === "deleting" ? `已删除 ${count(a.deleted || 0)} 个远端副本，待处理 ${count(a.delete_deferred || 0)} 个` : "任务运行期间仍可查看页面，配置保存暂时停用。"));
     const stats = active?.stats;
     if (stats && a.phase === "uploading") {
       const metrics = node("div", null, "activity-metrics");
@@ -104,7 +104,7 @@ function renderDestinations(data) {
     const status = node("td"); status.append(tag(text, cls));
     if (report?.retry_destination?.reason) status.append(node("div", reasonText(report.retry_destination.reason), "path"));
     if (report?.next_retry_at) status.append(node("div", `可重试于 ${date(report.next_retry_at)}`, "path"));
-    const values = [["已备份", "ok"], ["待传", "pending"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"]].map(([label, key]) => {
+    const values = [["已备份", "ok"], ["待传", "pending"], ["已删除", "deleted"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"]].map(([label, key]) => {
       const cell = node("td", count(report?.[key])); cell.dataset.label = label; return cell;
     });
     row.append(identity, status, ...values);
@@ -142,7 +142,11 @@ async function openRun(id) {
     const results = node("div", null, "detail-grid");
     for (const [label, value] of [["结果", resultNames[s.status] || "尚未结束"], ["退出码", s.exit_code ?? "—"], ["运行时长", s.elapsed == null ? "—" : `${Math.round(s.elapsed)} 秒`]]) {const item = node("div"); item.append(node("span", label), node("strong", value)); results.append(item);}
     body.append(results);
-    for (const [name, dest] of Object.entries(s.destinations || {})) body.append(node("p", `${name}：上传 ${count(dest.uploaded)} 个，失败 ${count(dest.failed)} 个，传输计数 ${bytes(dest.bytes)}`));
+    for (const [name, dest] of Object.entries(s.destinations || {})) {
+      const removed = dest.deleted ? `，删除 ${count(dest.deleted)} 个` : "";
+      const removeFailed = dest.delete_failed ? `，删除失败 ${count(dest.delete_failed)} 个` : "";
+      body.append(node("p", `${name}：上传 ${count(dest.uploaded)} 个，失败 ${count(dest.failed)} 个${removed}${removeFailed}，传输计数 ${bytes(dest.bytes)}`));
+    }
     for (const message of [s.error, ...(s.warnings || []), ...(s.change_guard?.reasons || [])].filter(Boolean)) body.append(node("p", message, "notice"));
     body.append(node("h3", "最近文件事件"));
     if (!detail.events.length) body.append(node("p", "没有可显示的文件事件。任务可能没有待传文件，或尚未进入上传阶段。", "empty"));

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f4f6f9">
+  <meta name="theme-color" content="#f3f6f4">
   <title>sync-scanner · 备份控制台</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
@@ -59,7 +59,6 @@
         <a data-tab="settings" class="nav" href="#settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h8m4 0h4M4 12h3m4 0h9M4 18h10m4 0h2"/><circle cx="14" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg><span>设置</span></a>
       </nav>
       <div class="sidebar-bottom">
-        <p class="service-status"><span class="dot" aria-hidden="true"></span><span id="service-label">正在读取状态</span></p>
         <button id="logout" class="logout-button" type="button">退出登录</button>
       </div>
     </aside>
@@ -67,9 +66,12 @@
     <main id="main-content" tabindex="-1">
       <header class="page-header">
         <div class="header-copy">
-          <p class="page-date" id="today"></p>
+          <div class="page-meta">
+            <p class="page-date" id="today"></p>
+            <p class="service-status"><span class="dot" aria-hidden="true"></span><span id="service-label">正在读取状态</span></p>
+          </div>
           <h1 id="page-title" tabindex="-1">备份总览</h1>
-          <p id="page-subtitle" class="header-subtitle">检查今日备份目标和需要处理的问题。</p>
+          <p id="page-subtitle" class="header-subtitle">查看备份进度、异常和今日目的地。</p>
         </div>
         <div class="refresh-controls">
           <label class="switch"><input type="checkbox" id="auto-refresh" checked><span>自动刷新</span></label>
@@ -79,17 +81,24 @@
 
       <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
 
-      <section id="overview" class="tab-panel" aria-labelledby="page-title">
+      <section id="overview-page" class="tab-panel" aria-labelledby="page-title">
         <div class="overview-hero">
-          <section class="today-panel" aria-labelledby="today-destination">
-            <div class="today-heading"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-12 5h6"/></svg><span>今日目的地</span></div>
-            <h2 id="today-destination">正在读取</h2>
-            <p id="today-note">按备份轮换规则计算今日目标。</p>
+          <section id="activity" class="activity" aria-labelledby="activity-title">
+            <h2 id="activity-title" class="panel-label">任务状态</h2>
+            <div id="activity-content" aria-live="polite"><h3 class="hero-value">正在读取任务状态…</h3></div>
           </section>
-          <section id="activity" class="activity" aria-label="当前任务与异常" aria-live="polite"><h2>当前任务</h2><p>正在读取任务状态…</p></section>
+          <section class="today-panel" aria-labelledby="rotation-title">
+            <div class="today-heading">
+              <h2 id="rotation-title" class="panel-label">今日目的地</h2>
+              <span id="rotation-note" class="muted small"></span>
+            </div>
+            <p id="today-destination" class="hero-value">正在读取…</p>
+            <p id="today-note" class="muted">根据 NAS 的轮换规则计算。</p>
+            <ol id="rotation" class="rotation" role="list" aria-label="轮换顺序"></ol>
+          </section>
         </div>
 
-        <section class="metrics-grid" aria-label="账本统计">
+        <section class="metrics-grid" aria-label="备份统计">
           <article class="metric-card">
             <h2 class="metric-label">备份目的地</h2>
             <strong id="metric-destinations" class="metric-value">—</strong>
@@ -112,14 +121,14 @@
           </article>
         </section>
 
-        <section class="section rotation-panel" aria-labelledby="rotation-title">
-          <div class="section-title"><h2 id="rotation-title">每日轮换</h2><span id="rotation-note" class="muted small"></span></div>
-          <div id="rotation" class="rotation"></div>
-        </section>
-
         <section class="section" aria-labelledby="destinations-title">
           <div class="section-title"><h2 id="destinations-title">目的地状态</h2><span id="ledger-time" class="muted small"></span></div>
-          <div class="table-wrap" role="region" aria-label="目的地状态统计"><table><thead><tr><th scope="col">目的地</th><th scope="col">状态</th><th scope="col">待传</th><th scope="col">停止重试</th></tr></thead><tbody id="destinations"></tbody></table></div>
+          <div class="table-wrap">
+            <table class="destination-table" role="table" aria-labelledby="destinations-title">
+              <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">目的地</th><th scope="col" role="columnheader">状态</th><th scope="col" role="columnheader">待传</th><th scope="col" role="columnheader">停止重试</th></tr></thead>
+              <tbody id="destination-rows" role="rowgroup"></tbody>
+            </table>
+          </div>
           <p class="small muted table-note">统计来自最近一次扫描；等待和停止重试都计入待传。</p>
         </section>
 
@@ -133,7 +142,7 @@
         <div id="destination-content"></div>
       </section>
 
-      <section id="history" class="tab-panel" aria-labelledby="page-title" hidden>
+      <section id="history-page" class="tab-panel" aria-labelledby="page-title" hidden>
         <div class="history-filters" role="group" aria-label="筛选运行记录">
           <label for="history-filter"><span>运行结果</span><select id="history-filter"><option value="all">全部结果</option><option value="ok">已完成</option><option value="attention">需要关注</option><option value="budget_exhausted">达到预算</option><option value="running">正在运行</option></select></label>
           <label for="history-destination"><span>目的地</span><select id="history-destination"><option value="all">全部目的地</option></select></label>
@@ -148,7 +157,7 @@
         <div id="run-detail"></div>
       </section>
 
-      <section id="settings" class="tab-panel" aria-labelledby="page-title" hidden>
+      <section id="settings-page" class="tab-panel" aria-labelledby="page-title" hidden>
         <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
           <a href="#settings/general" data-settings-nav="general" aria-current="page">传输限制</a>
           <a href="#settings/rotation" data-settings-nav="rotation">轮换规则</a>

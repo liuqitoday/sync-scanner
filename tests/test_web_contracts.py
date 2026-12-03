@@ -38,13 +38,14 @@ class WebContractTests(unittest.TestCase):
         css = _read("style.css")
         tokens = dict(re.findall(r"--([a-z-]+): (#[0-9a-fA-F]{6})", css))
         pairs = (("ink", "surface"), ("muted", "paper"), ("muted", "surface"),
-                 ("surface", "ink"), ("surface", "blue"), ("blue", "blue-soft"), ("green", "green-soft"),
-                 ("amber", "amber-soft"), ("red", "red-soft"))
+                 ("surface", "accent"), ("surface", "accent-hover"), ("accent", "paper"),
+                 ("accent", "accent-soft"), ("muted", "accent-soft"), ("muted", "amber-soft"),
+                 ("muted", "red-soft"), ("green", "green-soft"), ("amber", "amber-soft"), ("red", "red-soft"))
         for foreground, background in pairs:
             self.assertGreaterEqual(self._contrast(tokens[foreground], tokens[background]), 4.5,
                                     "%s on %s" % (foreground, background))
-        self.assertGreaterEqual(self._contrast(tokens["line-control"], tokens["surface"]), 3)
-        self.assertGreaterEqual(self._contrast(tokens["blue"], tokens["paper"]), 3)
+        for background in ("surface", "paper", "accent-soft"):
+            self.assertGreaterEqual(self._contrast(tokens["line-control"], tokens[background]), 3, background)
 
     def test_javascript_element_ids_exist_in_html(self):
         html = _read("index.html")
@@ -79,8 +80,9 @@ class WebContractTests(unittest.TestCase):
     def test_navigation_and_configuration_review_have_separate_landmarks(self):
         html = _read("index.html")
         nav = re.search(r'<nav class="main-nav"[^>]*>(.*?)</nav>', html, re.S)[1]
-        self.assertEqual(re.findall(r'data-tab="([^"]+)"', nav),
-                         ["overview", "destinations", "history", "settings"])
+        tabs = re.findall(r'data-tab="([^"]+)"', nav)
+        self.assertEqual(tabs, ["overview", "destinations", "history", "settings"])
+        self.assertTrue(set(tabs).isdisjoint(re.findall(r'\bid="([^"]+)"', html)))
         self.assertIn('id="run-page"', html)
         self.assertIn('<dialog id="config-review"', html)
         self.assertNotIn('id="run-dialog"', html)

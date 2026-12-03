@@ -17,7 +17,7 @@ const tag = (text, cls = "") => node("span", text, `tag ${cls}`);
 const commandNames = {run: "备份任务", scan: "本地扫描", adopt: "接管已有备份", init: "初始化", verify: "备份校验", parity: "映射校验", "retry-reset": "重置重试", "approve-changes": "批准变更"};
 const resultNames = {ok: "已完成", failed: "有未完成项", paused: "保护暂停", budget_exhausted: "达到预算", interrupted: "运行中断", running: "正在运行"};
 const reasonText = value => {const reasons = {"HTTP 401": "认证失败", "HTTP 403": "访问被拒绝", "HTTP 413": "文件超过服务限制", "HTTP 429": "网盘限制请求频率", "HTTP 507": "网盘存储空间不足", "HTTP 503": "服务暂时不可用", "HTTP 504": "网关超时"}; return reasons[value] ? `${reasons[value]}（${value}）` : value;};
-const panels = {overview: "overview", destinations: "destination-page", history: "history", run: "run-page", settings: "settings"};
+const panels = {overview: "overview-page", destinations: "destination-page", history: "history-page", run: "run-page", settings: "settings-page"};
 const settingsGroups = {general: "传输限制", rotation: "轮换规则", protection: "重试与保护", rules: "文件规则"};
 
 function routeLink(text, href, cls = "text-button", key = href) {
@@ -60,7 +60,7 @@ function signedOut(message = "") {
   clearTimeout(state.timer);
   if ($('config-review').open) $('config-review').close();
   if ($('deletion-policy-dialog').open) $('deletion-policy-dialog').close();
-  for (const id of ["activity", "destinations", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
+  for (const id of ["activity-content", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
   $('boot').hidden = $('app').hidden = true;
   $('login').hidden = false;
   $('token').value = "";
@@ -95,7 +95,7 @@ async function api(path, data) {
 }
 
 function runStatus(run) {
-  if (!run.complete) return isCurrent(run) ? ["正在运行", "blue"] : ["未正常结束", "bad"];
+  if (!run.complete) return isCurrent(run) ? ["正在运行", "info"] : ["未正常结束", "bad"];
   return [resultNames[run.status] || run.status || "未知", run.status === "ok" ? "ok" : run.status === "budget_exhausted" ? "wait" : "bad"];
 }
 const isCurrent = run => !!(state.snapshot?.busy && !run.complete && state.snapshot.history[0]?.id === run.id);
@@ -106,17 +106,18 @@ function renderRotation(data) {
   const order = rotation.order || dests.map(d => d.name);
   const scheduled = rotation.scheduled_destination;
   const index = order.indexOf(scheduled);
-  const sequence = index < 0 ? order : [...order.slice(index), ...order.slice(0, index)];
+  const upcoming = !rotation.enabled ? [] : index < 0 ? order : [...order.slice(index + 1), ...order.slice(0, index)];
   const today = $('today-destination');
-  replaceStable(today, scheduled ? routeLink(scheduled, destinationHref(scheduled), "") : document.createTextNode(rotation.enabled ? "轮换尚未开始" : "全部目的地"));
-  $('today-note').textContent = scheduled ? "按当前轮换规则计算"
-    : rotation.enabled ? `轮换从 ${rotation.start_date} 开始` : "未启用轮换，计划任务默认处理全部目的地";
-  $('rotation-note').textContent = rotation.enabled ? `按天循环 · UTC${rotation.utc_offset}` : "未启用轮换，每次处理全部目的地";
-  replaceStable($('rotation'), ...sequence.map((name, index) => {
-    const step = node("div", null, `rotation-step ${index === 0 && scheduled ? "active" : ""}`);
-    const day = rotation.enabled && scheduled ? ["今天", "明天", "后天"][index] || `${index} 天后`
-      : rotation.enabled ? `第 ${index + 1} 顺位` : "备份目的地";
-    step.append(node("div", day, "day"), routeLink(name, destinationHref(name)));
+  replaceStable(today, scheduled ? routeLink(scheduled, destinationHref(scheduled), "today-link") : document.createTextNode(rotation.enabled ? "轮换尚未开始" : "全部目的地"));
+  $('today-note').textContent = scheduled ? (upcoming.length ? "计划任务默认使用此目的地。" : "计划任务每天使用此目的地。")
+    : rotation.enabled ? `从 ${rotation.start_date} 开始，每天轮换一个目的地。` : "未启用轮换，计划任务默认处理全部目的地。";
+  $('rotation-note').textContent = rotation.enabled ? `UTC${rotation.utc_offset}` : "";
+  replaceStable($('rotation'), ...upcoming.map((name, position) => {
+    const step = node("li", null, "rotation-step");
+    const day = scheduled ? ["明天", "后天"][position] || `${position + 1} 天后` : `第 ${position + 1} 顺位`;
+    const link = routeLink("", destinationHref(name), "rotation-link");
+    link.append(node("span", day, "day"), node("strong", name));
+    step.append(link);
     return step;
   }));
 }
@@ -143,16 +144,16 @@ function renderMetrics(data) {
 }
 function renderActivity(data) {
   const panel = $('activity'), content = [];
-  let tone = "";
+  let tone = "", nextAction = null;
   const active = data.current, guard = data.ledger?.change_guard, last = latestBackup(data);
   const describe = (title, message, action) => {
-    content.push(node("h2", title), node("p", message));
-    if (action) content.push(action);
+    content.push(node("h3", title, "hero-value"), node("p", message));
+    nextAction = action;
   };
   if (data.busy) {
     const activity = active?.activity || {};
     const names = {starting: "任务正在启动", scanning: "正在扫描本地文件", adopting: "正在接管已有备份", checking: "正在校验路径映射", verifying: "正在校验备份", approving: "正在核对变更", resetting: "正在重置重试", uploading: "正在上传", deleting: "正在删除远端副本", waiting: "等待下次重试", finished: "正在完成任务"};
-    tone = "blue";
+    tone = "info";
     const stage = names[activity.phase] || "备份或维护任务正在运行";
     const message = activity.phase === "waiting" ? `下次可重试：${date(activity.next_retry_at)}`
       : activity.phase === "uploading" ? `源目录：${activity.source || "—"}，第 ${activity.batch || "—"} 批`
@@ -181,7 +182,7 @@ function renderActivity(data) {
     const blocked = reports.filter(([, report]) => report.blocked);
     if (stopped.length) {
       tone = "bad";
-      const total = stopped.reduce((sum, [, report]) => sum + report.retry_stopped, 0);
+      const total = stopped.reduce((sum, [, report]) => sum + Number(report.retry_stopped || 0), 0);
       describe(total ? `${count(total)} 个文件已停止自动重试` : "目的地已停止自动重试", "查看失败原因。排除故障后，再从 NAS 重置重试。",
         routeLink("查看受影响目的地", stopped.length === 1 ? destinationHref(stopped[0][0]) : "#destinations"));
     } else if (last && last.status !== "ok" && last.status !== "budget_exhausted") {
@@ -195,12 +196,13 @@ function renderActivity(data) {
       tone = "wait";
       describe("最近备份达到预算", "本次任务按预算停止，剩余文件留待后续任务处理。", routeLink("查看运行详情", runHref(last.id)));
     } else {
-      describe("当前没有任务运行", last ? `最近一次备份结束于 ${date(last.finished_at)}。` : "尚无备份记录，初始化并接管后，计划任务的结果将在此显示。",
+      describe("当前没有任务运行", last ? "下一次备份由 NAS 的计划任务启动。" : "尚无备份记录。请在 NAS 上初始化并接管，之后运行结果会显示在这里。",
         last ? routeLink("查看最近备份", runHref(last.id)) : null);
     }
   }
   panel.className = `activity ${tone}`.trimEnd();
-  replaceStable(panel, ...content);
+  if (nextAction) content.push(nextAction);
+  replaceStable($('activity-content'), ...content);
 }
 
 function destinationStatus(data, report) {
@@ -209,7 +211,7 @@ function destinationStatus(data, report) {
   if (report.blocked) return ["待验证 / 接管", "wait"];
   if (report.retry_stopped || report.retry_destination?.state === "stopped") return ["重试已停止", "bad"];
   if (report.retry_waiting || report.retry_destination?.state === "waiting") return ["等待重试", "wait"];
-  if (report.pending) return ["有待传文件", "blue"];
+  if (report.pending) return ["有待传文件", "info"];
   return ["账本无待传", "ok"];
 }
 
@@ -217,18 +219,36 @@ function ledgerTime(data) {
   return data.ledger_at ? `${data.stale || state.statusFailed ? "上次账本统计" : "账本统计于"} ${date(data.ledger_at)}` : "等待首次账本统计";
 }
 
+function showDestinationPlaceholder(message) {
+  const row = node("tr", null, "destination-placeholder"), cell = node("td", message, "empty");
+  row.setAttribute("role", "row");
+  cell.setAttribute("role", "cell");
+  cell.colSpan = 4;
+  row.append(cell);
+  replaceStable($('destination-rows'), row);
+}
+
 function renderDestinations(data) {
   $('ledger-time').textContent = ledgerTime(data);
-  replaceStable($('destinations'), ...data.destinations.map(dest => {
+  if (!data.destinations.length) {
+    showDestinationPlaceholder("还没有备份目的地，请在 NAS 上配置。");
+    return;
+  }
+  replaceStable($('destination-rows'), ...data.destinations.map(dest => {
     const report = data.ledger?.destinations[dest.name];
-    const row = node("tr"), identity = node("td"), status = node("td");
-    identity.append(routeLink(dest.name, destinationHref(dest.name)));
-    status.dataset.label = "状态";
+    const row = node("tr"), identity = node("th", null, "destination-name"), status = node("td", null, "destination-status");
+    row.setAttribute("role", "row");
+    identity.scope = "row";
+    identity.setAttribute("role", "rowheader");
+    identity.append(routeLink(dest.name, destinationHref(dest.name), "destination-link"));
+    status.setAttribute("role", "cell");
     status.append(tag(...destinationStatus(data, report)));
     row.append(identity, status);
     for (const [label, key] of [["待传", "pending"], ["停止重试", "retry_stopped"]]) {
-      const cell = node("td", count(report?.[key]));
-      cell.dataset.label = label;
+      const cell = node("td", null, "destination-count"), caption = node("span", label, "cell-label");
+      cell.setAttribute("role", "cell");
+      caption.setAttribute("aria-hidden", "true");
+      cell.append(caption, node("span", count(report?.[key])));
       row.append(cell);
     }
     return row;
@@ -255,7 +275,7 @@ function renderDestinationPage() {
     if (selected) title.textContent = dest.name;
     else title.append(routeLink(dest.name, destinationHref(dest.name)));
     heading.append(title, tag(...destinationStatus(data, report)));
-    if (data.rotation.scheduled_destination === dest.name) heading.append(tag("今日目标", "blue"));
+    if (data.rotation.scheduled_destination === dest.name) heading.append(tag("今日目标", "info"));
     card.append(heading);
     if (report?.retry_destination?.reason) card.append(node("p", reasonText(report.retry_destination.reason), "muted"));
     if (report?.next_retry_at) card.append(node("p", `可重试于 ${date(report.next_retry_at)}`, "muted"));
@@ -444,11 +464,26 @@ async function saveDeletionPolicy(event) {
 const runDestinations = run => [...new Set([...Object.keys(run.destinations || {}), ...(run.activity?.destinations || [])])];
 
 function renderRuns(target, runs) {
-  if (!runs.length) {replaceStable(target, node("p", state.snapshot ? "暂无符合条件的运行记录" : "尚未读取到运行记录", "empty")); return;}
+  if (!runs.length) {
+    let message, reset;
+    if (!state.snapshot) message = state.statusFailed ? "无法读取运行记录，请刷新状态。" : "正在读取运行记录…";
+    else if (target.id === "recent-runs") message = "还没有备份记录。NAS 执行备份后，结果会显示在这里。";
+    else if (!state.snapshot.history.length) message = "还没有运行记录。NAS 执行任务后，结果会显示在这里。";
+    else {
+      message = "没有符合条件的运行记录。请调整筛选条件。";
+      reset = routeLink("清除筛选", "#history");
+    }
+    const empty = node("div", null, "empty");
+    empty.append(node("p", message));
+    if (reset) empty.append(reset);
+    replaceStable(target, empty);
+    return;
+  }
   replaceStable(target, ...runs.map(run => {
     const [label, cls] = runStatus(run);
     const row = routeLink("", runHref(run.id), "run-row", `run:${run.id}`);
-    const info = node("div", commandNames[run.command] || run.command || "任务"); info.append(node("small", date(run.started_at)));
+    const info = node("div", null, "run-info");
+    info.append(node("strong", commandNames[run.command] || run.command || "任务"), node("small", date(run.started_at)));
     const dests = Object.entries(run.destinations || {}), names = runDestinations(run).join("、") || "—";
     const uploaded = dests.reduce((n, [, d]) => n + (d.uploaded || 0), 0);
     const failed = dests.reduce((n, [, d]) => n + (d.failed || 0), 0);
@@ -457,9 +492,11 @@ function renderRuns(target, runs) {
     detail.append(node("small", `上传 ${count(uploaded)} 个文件${failed ? ` · 失败 ${count(failed)}` : ""}${deleted ? ` · 删除 ${count(deleted)}` : ""}`));
     const transfer = node("div", bytes(dests.reduce((n, [, d]) => n + (d.bytes || 0), 0)), "run-transfer value"); transfer.append(node("small", run.elapsed != null ? `${Math.round(run.elapsed)} 秒` : "尚无结束摘要"));
     row.setAttribute("aria-label", `${commandNames[run.command] || run.command || "任务"}，${label}，开始于 ${date(run.started_at)}。打开运行详情`);
-    const icon = node("span", cls === "ok" ? "✓" : cls === "blue" ? "…" : "!", `run-icon ${cls}`);
+    const icon = node("span", cls === "ok" ? "✓" : cls === "info" ? "…" : "!", `run-icon ${cls}`);
     icon.setAttribute("aria-hidden", "true");
-    row.append(icon, info, detail, transfer, tag(label, cls));
+    const summary = node("div", null, "run-summary");
+    summary.append(detail, transfer);
+    row.append(icon, info, summary, tag(label, cls));
     return row;
   }));
 }
@@ -733,9 +770,13 @@ async function refresh() {
       $('ledger-time').textContent = ledgerTime(state.snapshot);
       $('updated').textContent = `上次成功读取 ${date(state.snapshot.now)}`;
     } else {
+      $('activity').className = "activity wait";
+      replaceStable($('activity-content'), node("h3", "暂时无法读取任务状态", "hero-value"), node("p", "检查 NAS 服务和网络，再刷新状态。"));
       $('today-destination').textContent = "未读取";
-      $('today-note').textContent = "请检查服务后刷新状态";
-      $('activity').replaceChildren(node("h2", "暂时无法读取任务状态"));
+      $('today-note').textContent = "刷新状态后查看今日目的地。";
+      for (const id of ["destinations", "pending", "retry", "last-run"]) $(`metric-${id}-note`).textContent = "状态未读取";
+      showDestinationPlaceholder("无法读取目的地状态，请刷新状态。");
+      renderHistory();
     }
     if (state.route.page === "destinations") renderDestinationPage();
   } finally {
@@ -910,7 +951,7 @@ function applySettingsGroup() {
     if (link.dataset.settingsNav === group) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
-  $('settings').querySelectorAll("[data-settings-panel]").forEach(section => {
+  $('settings-page').querySelectorAll("[data-settings-panel]").forEach(section => {
     section.hidden = !state.config || section.dataset.settingsPanel !== group;
   });
 }
@@ -1036,7 +1077,7 @@ function renderConfigRules(config) {
       const includeGroup = node("div", null, "source-filter-group");
       includeGroup.append(node("span", "包含规则", "source-filter-label"));
       const includeList = node("div", null, "rule-list");
-      if (included.length) includeList.append(...included.map(pattern => tag(pattern, "blue")));
+      if (included.length) includeList.append(...included.map(pattern => tag(pattern, "info")));
       else includeList.append(node("span", "全部文件（未设置 include）", "source-filter-empty"));
       includeGroup.append(includeList);
       const excludeGroup = node("div", null, "source-filter-group");
@@ -1056,7 +1097,7 @@ function renderConfigRules(config) {
       for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line"));
       const mirrored = dest.missing_policy === "delete";
       const policyLine = node("div", null, "mapping-line");
-      policyLine.append(tag(mirrored ? "镜像删除" : "保留远端", mirrored ? "blue" : "ok"),
+      policyLine.append(tag(mirrored ? "镜像删除" : "保留远端", mirrored ? "info" : "ok"),
         node("span", mirrored ? ` 本地删除时删除远端（confirm_delete=${dest.confirm_delete ? "true" : "false"}）` : " 本地删除时保留远端副本"));
       item.append(policyLine);
       const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"], ["timeout", "独立 HTTP 超时"], ["contimeout", "独立连接超时"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`);
@@ -1281,7 +1322,7 @@ function applyRoute(moveFocus = true) {
     else link.removeAttribute("aria-current");
   }
   const titles = {
-    overview: ["备份总览", "检查今日备份目标和需要处理的问题。"],
+    overview: ["备份总览", "查看备份进度、异常和今日目的地。"],
     destinations: ["目的地", "查看各网盘的账本状态、重试队列和备份策略。"],
     history: ["运行记录", "查看日志保留范围内最近 50 次运行。"],
     run: ["运行详情", "核对本次任务的结果、原因和文件事件。"],
@@ -1325,7 +1366,7 @@ function setServiceStatus(text, status = "") {
   label.parentElement.dataset.status = status;
 }
 
-function activate() {
+function activate(moveFocus = true) {
   state.authEpoch++;
   state.authenticated = true;
   $('boot').hidden = $('login').hidden = true;
@@ -1337,7 +1378,7 @@ function activate() {
   $('today').textContent = $('ledger-time').textContent = "";
   $('updated').textContent = "尚未读取状态";
   $('today-destination').textContent = "正在读取…";
-  $('today-note').textContent = "根据 NAS 轮换规则计算";
+  $('today-note').textContent = "根据 NAS 的轮换规则计算。";
   for (const id of ["destinations", "pending", "retry", "last-run"]) {
     $(`metric-${id}`).textContent = "—";
     $(`metric-${id}-note`).textContent = "等待状态读取";
@@ -1345,10 +1386,12 @@ function activate() {
   $('rotation').replaceChildren();
   $('rotation-note').textContent = "";
   $('activity').className = "activity";
-  $('activity').replaceChildren(node("h2", "正在读取任务状态…"));
+  replaceStable($('activity-content'), node("h3", "正在读取任务状态…", "hero-value"));
+  showDestinationPlaceholder("正在读取目的地状态…");
+  renderRuns($('recent-runs'), []);
   $('settings-form').hidden = true;
   $('settings-state').tabIndex = -1;
-  applyRoute();
+  applyRoute(moveFocus);
   refresh();
 }
 
@@ -1357,13 +1400,13 @@ function setTokenVisibility(visible) {
   $('toggle-token').textContent = visible ? "隐藏口令" : "显示口令";
 }
 
-async function checkSession() {
+async function checkSession(moveFocus = false) {
   $('boot-retry').hidden = true;
   $('boot-message').textContent = "正在连接控制台…";
   try {
     const session = await api('/api/session');
     if (session.authenticated !== true) throw new ApiError("无法确认会话，请重新连接。");
-    activate();
+    activate(moveFocus);
   }
   catch (error) {
     if (error.status === 401) signedOut();
@@ -1397,7 +1440,7 @@ $('login-form').addEventListener('submit', async event => {
   } finally {button.disabled = false; button.setAttribute("aria-busy", "false");}
 });
 $('toggle-token').onclick = () => setTokenVisibility($('token').type === "password");
-$('boot-retry').onclick = checkSession;
+$('boot-retry').onclick = () => checkSession(true);
 $('logout').onclick = async () => {
   if (hasConfigDraft() && !confirm("退出会丢弃未保存的修改。继续吗？")) return;
   $('logout').disabled = true;

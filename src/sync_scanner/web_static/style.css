@@ -112,6 +112,23 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10
 .detail-grid { display: flex; flex-wrap: wrap; gap: 26px; margin: 15px 0 24px }
 .detail-grid strong { display: block; margin-top: 2px; font-size: 21px }
 .detail-grid span { color: var(--muted); font-size: 12px }
+.run-section { margin: 22px 0 }
+.run-section h3, .run-dest h3 { margin: 0 0 9px; font-size: 16px }
+.run-dest { margin: 14px 0; padding: 16px 17px; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: var(--radius-sm); background: var(--surface) }
+.run-dest-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.run-dest-head h3 { margin: 0 }
+.run-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px 16px; margin: 12px 0 6px }
+.run-metric span { display: block; color: var(--muted); font-size: 11px }
+.run-metric strong { display: block; margin-top: 2px; font-size: 15px; font-weight: 680; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere }
+.run-sources { margin-top: 8px; border-top: 1px solid var(--line) }
+.run-source { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12px }
+.run-source strong { min-width: 72px }
+.run-source span { color: var(--ink-soft); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere }
+.run-errors, .run-details { margin-top: 10px; color: var(--muted); font-size: 12px }
+.run-errors summary, .run-details summary { cursor: pointer }
+.run-errors ul { margin: 8px 0 0; padding-left: 20px; color: var(--red); overflow-wrap: anywhere }
+.run-details ul { margin: 8px 0 0; padding-left: 20px; color: var(--ink-soft); overflow-wrap: anywhere }
+.run-errors li, .run-details li { margin: 3px 0 }
 .order-item { display: flex; align-items: center; gap: 5px; margin: 6px 0 }
 .order-item span { flex: 1; min-width: 0; overflow-wrap: anywhere }
 .order-item button { padding: 2px 9px }

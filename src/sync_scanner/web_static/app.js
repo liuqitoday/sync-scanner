@@ -118,7 +118,11 @@ function renderRuns(target, runs) {
     const [label, cls] = runStatus(run); const row = node("div", null, "run-row"); row.tabIndex = 0; row.setAttribute("role", "button");
     const info = node("div", commandNames[run.command] || run.command || "任务"); info.append(node("small", date(run.started_at)));
     const dests = Object.entries(run.destinations || {}); const names = dests.map(([name]) => name).join("、") || (run.activity?.destinations || []).join("、") || "—";
-    const detail = node("div", names, "run-count value"); detail.append(node("small", `上传 ${count(dests.reduce((n, [, d]) => n + (d.uploaded || 0), 0))} 个文件`));
+    const uploaded = dests.reduce((n, [, d]) => n + (d.uploaded || 0), 0);
+    const failed = dests.reduce((n, [, d]) => n + (d.failed || 0), 0);
+    const deleted = dests.reduce((n, [, d]) => n + (d.deleted || 0), 0);
+    const detail = node("div", names, "run-count value");
+    detail.append(node("small", `上传 ${count(uploaded)} 个文件${failed ? ` · 失败 ${count(failed)}` : ""}${deleted ? ` · 删除 ${count(deleted)}` : ""}`));
     const transfer = node("div", bytes(dests.reduce((n, [, d]) => n + (d.bytes || 0), 0)), "run-transfer value"); transfer.append(node("small", run.elapsed != null ? `${Math.round(run.elapsed)} 秒` : "尚无结束摘要"));
     row.setAttribute("aria-label", `${commandNames[run.command] || run.command || "任务"}，${label}，开始于 ${date(run.started_at)}。打开运行详情`);
     row.setAttribute("aria-haspopup", "dialog");
@@ -132,6 +136,64 @@ function renderHistory() {
   renderRuns($('all-runs'), runs.filter(r => filter === "all" || (filter === "ok" ? r.status === "ok" : r.status !== "ok")));
   renderRuns($('recent-runs'), runs.slice(0, 4));
 }
+const runMetricLabels = {
+  planned: "计划", planned_bytes: "计划字节", uploaded: "已上传", bytes: "传输计数", deletable: "计划删除",
+  failed: "失败", deferred: "延后", remaining: "剩余", pending: "待传", missing: "本地缺失",
+  deleted: "已删除", delete_failed: "删除失败", delete_deferred: "删除延后", delete_skipped: "删除跳过",
+  retries: "重试文件", retry_batches: "重试批次", retry_waiting: "等待重试", retry_stopped: "停止重试",
+  ready: "可重试", oversized: "超限文件", large_files: "大文件", checked: "已校验", passed: "通过",
+  downloaded: "下载校验", remote_only: "远端独有", matched: "匹配", local_only: "本地独有",
+  size_mismatch: "尺寸不符", files: "文件", skipped: "跳过", directories: "目录", errors_count: "错误",
+  elapsed: "耗时", unreadable: "不可读", baseline_files: "基准文件", current_files: "当前文件",
+  changed: "变化", new: "新增", affected: "受影响", ratio: "比例", scanned: "扫描文件",
+  new_count: "新增", changed_count: "变化", missing_count: "本地缺失", recovered: "恢复",
+  uploaded_count: "总上传", uploaded_bytes: "上传字节", error_count: "错误数", total: "总计"
+};
+const runMetricOrder = ["planned", "planned_bytes", "uploaded", "bytes", "deletable", "failed", "deferred", "remaining",
+  "pending", "missing", "deleted", "delete_failed", "delete_deferred", "delete_skipped", "retries",
+  "retry_batches", "retry_waiting", "retry_stopped", "ready", "oversized", "large_files", "checked",
+  "passed", "downloaded", "remote_only"];
+function formatRunMetric(key, value) {
+  if (value == null) return "—";
+  if (["bytes", "planned_bytes", "uploaded_bytes"].includes(key)) return bytes(value);
+  if (key === "elapsed") return `${Math.round(Number(value))} 秒`;
+  if (key === "ratio") return `${(Number(value) * 100).toFixed(2)}%`;
+  if (["next_retry_at", "started_at", "finished_at"].includes(key) && typeof value === "number") return date(value);
+  if (typeof value === "number") return count(value);
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return String(value);
+}
+function runMetricGrid(values) {
+  const grid = node("div", null, "run-metrics");
+  for (const [key, label] of Object.entries(runMetricLabels)) {
+    if (!(key in values) || values[key] == null || values[key] === "") continue;
+    if (!(key === "total" || runMetricOrder.includes(key) || ["scanned", "new_count", "changed_count", "missing_count", "recovered", "uploaded_count", "uploaded_bytes", "error_count"].includes(key))) continue;
+    const item = node("div", null, "run-metric");
+    item.append(node("span", label), node("strong", formatRunMetric(key, values[key])));
+    grid.append(item);
+  }
+  return grid;
+}
+function appendSourceSummary(container, sources) {
+  const list = node("div", null, "run-sources");
+  for (const [name, data] of Object.entries(sources || {})) {
+    const row = node("div", null, "run-source");
+    row.append(node("strong", name));
+    const bits = [];
+    for (const key of ["files", "skipped", "directories", "errors_count", "elapsed", "planned", "bytes",
+                       "retries", "ready", "missing", "matched", "local_only", "remote_only", "size_mismatch",
+                       "checked", "passed", "failed", "downloaded", "baseline_files", "current_files", "changed",
+                       "new", "affected", "ratio", "unreadable"]) {
+      if (data[key] !== undefined && data[key] !== null && data[key] !== "") {
+        bits.push(`${runMetricLabels[key] || key} ${formatRunMetric(key, data[key])}`);
+      }
+    }
+    if (Array.isArray(data.errors) && data.errors.length) bits.push(`错误 ${data.errors.length}`);
+    row.append(node("span", bits.join(" · ") || "—"));
+    list.append(row);
+  }
+  container.append(list);
+}
 async function openRun(id) {
   state.dialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $('run-dialog').setAttribute("aria-busy", "true");
@@ -141,21 +203,73 @@ async function openRun(id) {
     $('detail-title').textContent = `${commandNames[s.command] || detail.activity.command || "任务"} · ${date(s.started_at || detail.activity.started_at)}`;
     const body = $('run-detail'); body.replaceChildren();
     const results = node("div", null, "detail-grid");
-    for (const [label, value] of [["结果", resultNames[s.status] || "尚未结束"], ["退出码", s.exit_code ?? "—"], ["运行时长", s.elapsed == null ? "—" : `${Math.round(s.elapsed)} 秒`]]) {const item = node("div"); item.append(node("span", label), node("strong", value)); results.append(item);}
+    for (const [label, value] of [["结果", resultNames[s.status] || "尚未结束"], ["退出码", s.exit_code ?? "—"], ["运行时长", s.elapsed == null ? "—" : `${Math.round(s.elapsed)} 秒`], ["Run ID", s.run_id ?? "—"]]) {
+      const item = node("div"); item.append(node("span", label), node("strong", value)); results.append(item);
+    }
     body.append(results);
+
+    const overview = node("section", null, "run-section");
+    overview.append(node("h3", "运行摘要"), runMetricGrid(s));
+    if (s.rotation?.selected_destinations?.length) overview.append(node("p", `本次目的地：${s.rotation.selected_destinations.join("、")}`, "small muted"));
+    body.append(overview);
+
+    if (Object.keys(s.sources || {}).length) {
+      const scan = node("section", null, "run-section");
+      scan.append(node("h3", "扫描明细"));
+      appendSourceSummary(scan, s.sources);
+      body.append(scan);
+    }
+
     for (const [name, dest] of Object.entries(s.destinations || {})) {
-      const removed = dest.deleted ? `，删除 ${count(dest.deleted)} 个` : "";
-      const removeFailed = dest.delete_failed ? `，删除失败 ${count(dest.delete_failed)} 个` : "";
-      body.append(node("p", `${name}：上传 ${count(dest.uploaded)} 个，失败 ${count(dest.failed)} 个${removed}${removeFailed}，传输计数 ${bytes(dest.bytes)}`));
+      const card = node("section", null, "run-dest");
+      const head = node("div", null, "run-dest-head");
+      head.append(node("h3", name));
+      if (dest.blocked) head.append(tag("已阻止", "bad"));
+      if (dest.paused) head.append(tag("异常暂停", "bad"));
+      if (dest.budget_exhausted) head.append(tag("预算耗尽", "wait"));
+      if (dest.retry_destination?.state && dest.retry_destination.state !== "ready") head.append(tag(`重试 ${dest.retry_destination.state}`, "wait"));
+      card.append(head, runMetricGrid(dest));
+      if (dest.next_retry_at) card.append(node("p", `下次重试：${date(dest.next_retry_at)}`, "small muted"));
+      if (Object.keys(dest.sources || {}).length) {
+        card.append(node("h4", "按源明细"));
+        appendSourceSummary(card, dest.sources);
+      }
+      if (Array.isArray(dest.errors) && dest.errors.length) {
+        const details = node("details", null, "run-errors");
+        details.append(node("summary", `错误明细（${dest.errors.length}）`));
+        const list = node("ul");
+        for (const message of dest.errors) list.append(node("li", String(message)));
+        details.append(list); card.append(details);
+      }
+      if (Array.isArray(dest.retry_files) && dest.retry_files.length) {
+        const details = node("details", null, "run-details");
+        details.append(node("summary", `重试明细（${dest.retry_files.length}）`));
+        const list = node("ul");
+        for (const row of dest.retry_files) list.append(node("li", `${row.path || "—"} · ${row.state || "—"} · 尝试 ${row.attempts ?? "—"} · ${row.reason || "—"}`));
+        details.append(list); card.append(details);
+      }
+      body.append(card);
+    }
+
+    if (Object.keys(s.change_guard?.sources || {}).length) {
+      const guard = node("section", null, "run-section");
+      guard.append(node("h3", "异常变更保护"));
+      appendSourceSummary(guard, s.change_guard.sources);
+      body.append(guard);
     }
     for (const message of [s.error, ...(s.warnings || []), ...(s.change_guard?.reasons || [])].filter(Boolean)) body.append(node("p", message, "notice"));
-    body.append(node("h3", "最近文件事件"));
+    body.append(node("h3", "文件事件"));
     if (!detail.events.length) body.append(node("p", "没有可显示的文件事件。任务可能没有待传文件，或尚未进入上传阶段。", "empty"));
-    for (const event of detail.events) {const item = node("div", null, "event"); item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("span", ` ${event.path}`), node("small", date(event.time))); body.append(item);}
+    for (const event of detail.events) {
+      const item = node("div", null, "event");
+      item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("span", ` ${event.path}`), node("small", date(event.time)));
+      body.append(item);
+    }
     body.append(node("p", detail.note, "small muted"));
   } catch (error) {$('run-detail').replaceChildren(node("p", error.message, "error"));}
   finally {$('run-dialog').setAttribute("aria-busy", "false"); if ($('run-dialog').open) $('close-dialog').focus({preventScroll: true});}
 }
+
 function schedule() {clearTimeout(state.timer); if (state.authenticated && $('auto-refresh').checked && !document.hidden) state.timer = setTimeout(refresh, state.refreshSeconds * 1000);}
 async function refresh() {
   if (state.fetching || !state.authenticated || document.hidden) {schedule(); return;}

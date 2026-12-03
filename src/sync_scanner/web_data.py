@@ -136,6 +136,108 @@ def compact_summary(value):
     return result
 
 
+def _text_list(value, limit=20):
+    if not isinstance(value, list):
+        return []
+    return [item[:2000] for item in value[:limit] if isinstance(item, str)]
+
+
+def _scalar_dict(value, skip=()):
+    result = {}
+    if not isinstance(value, dict):
+        return result
+    for key, item in value.items():
+        if key in skip:
+            continue
+        if isinstance(item, str):
+            result[key] = item[:2000]
+        elif isinstance(item, (int, float, bool)) or item is None:
+            result[key] = item
+    return result
+
+
+def _source_stats(value):
+    result = {}
+    if not isinstance(value, dict):
+        return result
+    for name, data in value.items():
+        if not isinstance(data, dict):
+            continue
+        item = _scalar_dict(data, ("errors", "warnings", "sample", "unsafe_prefixes"))
+        errors_value = data.get("errors")
+        if isinstance(errors_value, list):
+            item["errors"] = _text_list(errors_value)
+        elif isinstance(errors_value, int) and not isinstance(errors_value, bool):
+            item["errors_count"] = errors_value
+        item["warnings"] = _text_list(data.get("warnings"))
+        if isinstance(data.get("unsafe_prefixes"), list):
+            item["unsafe_prefixes"] = _text_list(data.get("unsafe_prefixes"), limit=10)
+        sample = data.get("sample")
+        if isinstance(sample, list):
+            item["sample"] = [_scalar_dict(row) for row in sample[:10] if isinstance(row, dict)]
+        result[name] = item
+    return result
+
+
+def _retry_rows(value, limit=20):
+    result = []
+    if not isinstance(value, list):
+        return result
+    keys = ("path", "source", "state", "attempts", "next_retry_at", "reason")
+    for row in value[:limit]:
+        if isinstance(row, dict):
+            item = {key: row[key] for key in keys if key in row}
+            if isinstance(item.get("path"), str):
+                item["path"] = item["path"][:1000]
+            if isinstance(item.get("reason"), str):
+                item["reason"] = item["reason"][:1000]
+            result.append(item)
+    return result
+
+
+def detail_summary(value):
+    """Return the complete, bounded run summary used by the detail dialog.
+
+    The history list still uses compact_summary; this projection keeps per
+    destination counters, per-source breakdowns, retry rows and guard context.
+    """
+    keys = ("command", "status", "exit_code", "run_id", "started_at", "finished_at",
+            "elapsed", "recovered", "scanned", "new_count", "changed_count",
+            "missing_count", "uploaded_count", "uploaded_bytes", "error_count", "log_dir")
+    result = {key: value[key] for key in keys if key in value}
+    result["destinations"] = {}
+    destinations = value.get("destinations", {})
+    for name, data in (destinations.items() if isinstance(destinations, dict) else ()):
+        if not isinstance(data, dict):
+            continue
+        item = _scalar_dict(data, ("files", "errors", "retry_files", "sources"))
+        item["errors"] = _text_list(data.get("errors"))
+        item["retry_files"] = _retry_rows(data.get("retry_files"))
+        item["sources"] = _source_stats(data.get("sources"))
+        result["destinations"][name] = item
+    result["sources"] = _source_stats(value.get("sources", {}))
+    rotation = value.get("rotation")
+    if isinstance(rotation, dict):
+        result["rotation"] = _scalar_dict(rotation, ("order", "selected_destinations"))
+        for key in ("order", "selected_destinations"):
+            if isinstance(rotation.get(key), list):
+                result["rotation"][key] = [str(item)[:100] for item in rotation[key][:50]]
+    guard = value.get("change_guard")
+    if isinstance(guard, dict):
+        result["change_guard"] = _scalar_dict(guard, ("reasons", "sources", "hold"))
+        result["change_guard"]["reasons"] = _text_list(guard.get("reasons"))
+        result["change_guard"]["sources"] = _source_stats(guard.get("sources", {}))
+        hold = guard.get("hold")
+        if isinstance(hold, dict):
+            result["change_guard"]["hold"] = _scalar_dict(hold, ("details",))
+    else:
+        result["change_guard"] = {}
+    result["warnings"] = _text_list(value.get("warnings"))
+    if isinstance(value.get("error"), str):
+        result["error"] = value["error"][:2000]
+    return result
+
+
 class Dashboard:
     def __init__(self, config_path, readonly=False):
         self.config_path = Path(os.path.abspath(os.path.expanduser(str(config_path))))
@@ -268,13 +370,23 @@ class Dashboard:
 
     def run_detail(self, name):
         path = self.run_directory(name)
-        summary = compact_summary(read_json(path / "summary.json"))
+        summary = detail_summary(read_json(path / "summary.json"))
         activity = read_json(path / "activity.json")
-        log_name = activity.get("log_file", "")
-        if not isinstance(log_name, str) or not RCLONE_LOG_RE.fullmatch(log_name):
-            log_name = max((p.name for p in path.iterdir() if RCLONE_LOG_RE.fullmatch(p.name)), default="")
+        log_names = []
+        try:
+            for item in path.iterdir():
+                if not item.is_file():
+                    continue
+                if (RCLONE_LOG_RE.fullmatch(item.name)
+                        or (item.name.startswith("delete-") and item.name.endswith(".rclone.jsonl"))):
+                    log_names.append((item.stat().st_mtime_ns, item.name))
+        except OSError:
+            log_names = []
+        # Read only a bounded tail of the most recent batch logs. A long run
+        # may have hundreds of batches; the dialog must stay cheap to open.
+        log_names = sorted(log_names)[-12:]
         events, latest_stats = [], None
-        if log_name:
+        for _, log_name in log_names:
             try:
                 content = read_file(path / log_name, 64 * 1024, tail=True)
             except (OSError, WebError):
@@ -298,11 +410,15 @@ class Dashboard:
                 elif record.get("level") in ("error", "fatal"):
                     events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
                                    "message": classify_error(record.get("msg", ""))["reason"], "kind": "error"})
-                elif str(record.get("msg", "")).startswith("Copied"):
+                elif str(record.get("msg", "")).startswith(("Copied", "Moved")):
                     events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
                                    "message": "文件传输成功", "kind": "ok"})
+                elif record.get("msg") == "Deleted":
+                    events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
+                                   "message": "已删除远端副本", "kind": "ok"})
         return {"id": name, "summary": summary, "activity": activity, "stats": latest_stats,
-                "events": events[-40:], "note": "仅显示最近一批日志末尾 64 KiB，最多 40 条事件；流量是 rclone 计数。"}
+                "events": events[-80:], "log_files": len(log_names),
+                "note": "汇总最近最多 12 个批次日志末尾 64 KiB，最多 80 条事件；流量是 rclone 计数。"}
 
     def snapshot(self):
         config_view = self.config_view()

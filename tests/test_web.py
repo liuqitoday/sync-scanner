@@ -217,16 +217,53 @@ os._exit(0)
 
     def test_log_tail_is_bounded_and_provider_body_is_not_exposed(self):
         artifact = self.artifact("failed")
-        lines = [json.dumps({"msg": "Copied", "object": "old-secret-event"})] * 4000
+        lines = [json.dumps({"msg": "Copied", "object": "old-event"})] * 4000
         lines += [json.dumps({"msg": "Copied (new)", "object": "照片%d.jpg" % i}) for i in range(45)]
         lines += [json.dumps({"level": "error", "msg": "HTTP 429 https://provider.invalid/?token=secret-body", "object": "retry.jpg"}),
                   '{"stats":{"speed":NaN}}', '{"stats":' + '[' * 2000 + '0' + ']' * 2000 + '}', '{"partial":']
         Path(artifact.path("000001.rclone.jsonl")).write_text("\n".join(lines))
         detail = self.dashboard.run_detail(artifact.run_dir.name)
-        self.assertEqual(len(detail["events"]), 40)
+        self.assertEqual(len(detail["events"]), 80)
         self.assertEqual(detail["events"][-1]["message"], "HTTP 429")
-        self.assertNotIn("secret", json.dumps(detail))
+        self.assertNotIn("secret-body", json.dumps(detail))
+        self.assertNotIn("provider.invalid", json.dumps(detail))
         self.assertLessEqual(len(read_file(artifact.path("000001.rclone.jsonl"), 64 * 1024, tail=True)), 64 * 1024)
+
+    def test_run_detail_includes_complete_destination_metrics_and_delete_events(self):
+        artifact = self.artifact()
+        artifact.write_summary({
+            "command": "run", "status": "budget_exhausted", "exit_code": 8,
+            "started_at": time.time() - 20, "finished_at": time.time(), "elapsed": 20,
+            "recovered": 1, "scanned": 10, "new_count": 3, "changed_count": 1, "missing_count": 2,
+            "sources": {"photos": {"files": 10, "skipped": 1, "directories": 2, "errors": 0, "elapsed": 1.5}},
+            "destinations": {"A": {
+                "planned": 4, "planned_bytes": 1234, "uploaded": 3, "bytes": 1000, "failed": 1,
+                "deferred": 1, "remaining": 1, "deleted": 2, "delete_failed": 0,
+                "delete_deferred": 0, "retries": 1, "retry_batches": 1,
+                "errors": ["a: test error"],
+                "sources": {"photos": {"planned": 4, "bytes": 1234, "retries": 1, "ready": True, "missing": 2}},
+                "retry_files": [{"path": "a", "state": "waiting", "attempts": 1, "reason": "HTTP 500"}],
+            }},
+            "change_guard": {"enabled": True, "latched": False, "blocked": False,
+                             "sources": {"photos": {"baseline_files": 10, "current_files": 10, "changed": 1, "missing": 2, "new": 0, "affected": 3, "ratio": 0.3}},
+                             "reasons": []},
+            "warnings": ["warning"],
+        })
+        Path(artifact.path("000001.rclone.jsonl")).write_text(
+            json.dumps({"level": "info", "msg": "Copied (replaced existing)", "object": "a"}) + "\n"
+            + json.dumps({"stats": {"bytes": 1000, "speed": 50}}) + "\n")
+        Path(artifact.path("delete-A-000001.rclone.jsonl")).write_text(
+            json.dumps({"level": "info", "msg": "Deleted", "object": "b"}) + "\n")
+        detail = self.dashboard.run_detail(artifact.run_dir.name)
+        summary = detail["summary"]
+        self.assertEqual(summary["scanned"], 10)
+        self.assertEqual(summary["sources"]["photos"]["errors_count"], 0)
+        destination = summary["destinations"]["A"]
+        self.assertEqual((destination["planned_bytes"], destination["deleted"], destination["delete_failed"]), (1234, 2, 0))
+        self.assertEqual(destination["sources"]["photos"]["planned"], 4)
+        self.assertEqual(destination["retry_files"][0]["state"], "waiting")
+        self.assertEqual({event["message"] for event in detail["events"]}, {"文件传输成功", "已删除远端副本"})
+        self.assertEqual(len(detail["events"]), 2)
 
     def test_history_is_limited_and_corrupt_summaries_do_not_break_page(self):
         for _ in range(52):

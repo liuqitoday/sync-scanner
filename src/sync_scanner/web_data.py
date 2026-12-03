@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import stat
 import tempfile
@@ -19,7 +20,7 @@ from .limits import DESTINATION_LIMIT_KEYS, effective_limits, overridden_limits
 from .diagnostics import classify_error
 from .rotation import select_for_command
 from .runtime import RCLONE_LOG_RE, RUN_DIR_RE, RunLock, atomic_write
-from .status import read_status
+from .status import deletion_mappings, read_status, recorded_deletion_preview
 
 
 EDITABLE = {
@@ -31,6 +32,9 @@ EDITABLE = {
 
 
 CONFIG_MAX_BYTES = 128 * 1024
+WEB_BLACKLIST_LIMIT = 900
+DELETION_PREVIEW_TTL = 120
+DELETION_PREVIEW_LIMIT = 10
 EVENT_PAGE_SIZE = 50
 EVENT_LOG_MAX_BYTES = 4 * 1024 * 1024
 EVENT_LOG_TAIL_BYTES = 256 * 1024
@@ -92,6 +96,25 @@ def signature(path):
         return None
 
 
+def _ledger_revision(config):
+    path = os.path.realpath(config["general"]["db"])
+
+    def revision(filename, optional=False):
+        try:
+            disk = os.lstat(filename)
+        except FileNotFoundError:
+            if optional:
+                return None
+            raise
+        if not stat.S_ISREG(disk.st_mode):
+            raise WebError("账本或其并发保护文件不是普通文件")
+        if optional and disk.st_size == 0:
+            return None
+        return disk.st_dev, disk.st_ino, disk.st_size, disk.st_mtime_ns, disk.st_ctime_ns
+
+    return path, revision(path), revision(path + "-wal", optional=True), revision(path + ".guard")
+
+
 def lock_busy(path):
     try:
         descriptor = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -128,6 +151,21 @@ def _config_version(content):
 
 def _editable_settings(config):
     return {section: {key: config[section][key] for key in keys} for section, keys in EDITABLE.items()}
+
+
+def _configured_destination(config, name):
+    destination = next((dest for dest in config["destinations"] if dest["name"] == name), None)
+    if destination is None:
+        raise WebError("配置中没有此目的地", 404)
+    return destination
+
+
+def _deletion_mappings(config, destination):
+    try:
+        credentials = read_file(config["general"]["rclone_config"], CONFIG_MAX_BYTES).decode("utf-8")
+        return deletion_mappings(config, destination, credentials)
+    except (OSError, ValueError, ConfigError, WebError):
+        raise WebError("目的地缺少有效的 WebDAV 配置，请在 NAS 上检查连接设置")
 
 
 def _apply_settings(raw, settings, destination_limits):
@@ -341,6 +379,7 @@ class Dashboard:
         self.history_cache = []
         self.event_cache = {}
         self.last_busy = None
+        self.deletion_previews = {}
 
     def busy(self):
         return lock_busy(self.config["general"]["lock"]) or lock_busy(os.path.realpath(self.config["general"]["db"]) + ".guard")
@@ -412,6 +451,100 @@ class Dashboard:
             raise WebError("没有可恢复的上份设置", 404)
         return {"version": _config_version(raw_bytes), **candidate}
 
+    def deletion_policy_view(self, name):
+        raw_bytes, _, config = self._read_current_config()
+        destination = _configured_destination(config, name)
+        version = _config_version(raw_bytes)
+        view = {"version": version, "destination": name, "policy": destination["missing_policy"],
+                "readonly": self.readonly, "busy": self.busy(), "guard_enabled": config["change_guard"]["enabled"],
+                "preview": None, "blocking_reason": None, "preview_token": None}
+        if view["readonly"]:
+            view["blocking_reason"] = "当前页面以只读模式启动"
+        elif view["busy"]:
+            view["blocking_reason"] = "备份或维护任务正在运行，结束后才能核对与修改"
+        elif view["policy"] == "delete":
+            return view
+        elif not view["guard_enabled"]:
+            view["blocking_reason"] = "请先启用异常变更保护并建立可信基准"
+        else:
+            try:
+                ledger = _ledger_revision(config)
+                mappings = _deletion_mappings(config, destination)
+                db = Manifest(ledger[0], readonly=True, check_integrity=False)
+                try:
+                    deadline = time.monotonic() + 5
+                    db.conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+                    preview, reason = recorded_deletion_preview(config, db, destination, mappings, DELETION_PREVIEW_LIMIT)
+                    if reason:
+                        view["blocking_reason"] = reason
+                        return view
+                    if (ledger != _ledger_revision(config) or mappings != _deletion_mappings(config, destination)
+                            or raw_bytes != read_file(self.config_path, CONFIG_MAX_BYTES)):
+                        view["blocking_reason"] = "账本、连接或配置已变化，请重新核对"
+                        return view
+                finally:
+                    db.close()
+            except LockBusy:
+                view.update(busy=True, blocking_reason="备份或维护任务正在运行，结束后才能核对与修改")
+                return view
+            except (ScannerError, WebError) as exc:
+                view["blocking_reason"] = str(exc)
+                return view
+            except (OSError, ValueError, sqlite3.DatabaseError):
+                view["blocking_reason"] = "无法读取最近的账本或预览超时，请在 NAS 检查后重试"
+                return view
+            now = time.monotonic()
+            self.deletion_previews = {key: entry for key, entry in self.deletion_previews.items() if entry[0] > now}
+            if len(self.deletion_previews) >= 32:
+                self.deletion_previews.pop(next(iter(self.deletion_previews)))
+            token = secrets.token_urlsafe(24)
+            identity = tuple(signature for _, _, signature in mappings)
+            self.deletion_previews[token] = (now + DELETION_PREVIEW_TTL, version, name, ledger, identity)
+            view.update(preview=preview, preview_token=token)
+        return view
+
+    def _confirm_deletion_preview(self, payload, config, destination):
+        if not config["change_guard"]["enabled"]:
+            raise WebError("未启用异常变更保护，不能启用镜像删除")
+        token = payload["preview_token"]
+        preview = self.deletion_previews.get(token)
+        if (preview is not None and preview[0] > time.monotonic()
+                and preview[1:3] == (payload["version"], destination["name"])):
+            try:
+                ledger = _ledger_revision(config)
+                identity = tuple(signature for _, _, signature in _deletion_mappings(config, destination))
+                if preview[3:] == (ledger, identity):
+                    self.deletion_previews.pop(token)
+                    return
+            except (OSError, WebError):
+                pass
+        raise WebError("删除预览已过期或账本、连接发生变化，请重新核对", 409, "PREVIEW_STALE")
+
+    def save_deletion_policy(self, payload):
+        self._require_writable()
+        if not isinstance(payload, dict) or payload.get("policy") not in ("keep", "delete"):
+            raise WebError("删除策略请求格式无效")
+        policy = payload["policy"]
+        keys = {"destination", "version", "policy"}
+        if policy == "delete":
+            keys.update(("preview_token", "confirmation"))
+        if set(payload) != keys or not all(isinstance(value, str) for value in payload.values()):
+            raise WebError("删除策略请求格式无效")
+        name = payload["destination"]
+        if policy == "delete" and payload["confirmation"] != name:
+            raise WebError("必须输入完整的目的地名称以确认镜像删除")
+
+        def apply(raw, config):
+            destination = _configured_destination(config, name)
+            if destination["missing_policy"] == policy:
+                return raw
+            if policy == "delete":
+                self._confirm_deletion_preview(payload, config, destination)
+            return {**raw, "destinations": [dict(dest, missing_policy=policy, confirm_delete=policy == "delete")
+                                            if dest["name"] == name else dest for dest in raw["destinations"]]}
+
+        return self._update_config(payload["version"], apply)
+
     def _publish_config(self, raw_bytes, content):
         staging = Path(tempfile.mkdtemp(prefix=".sync-scanner-config-", dir=self.config_path.parent))
         proposed, previous = staging / "next.json", staging / "previous.json"
@@ -480,19 +613,36 @@ class Dashboard:
 
     def save_config(self, payload):
         self._require_writable()
-        if not isinstance(payload, dict) or not {"version", "settings"} <= payload.keys() <= {"version", "settings", "destination_limits"}:
+        allowed = {"version", "settings", "destination_limits", "blacklist"}
+        if (not isinstance(payload, dict) or "version" not in payload or not payload.keys() <= allowed
+                or ("settings" not in payload and set(payload) != {"version", "blacklist"})):
             raise WebError("配置请求格式无效")
-        settings = payload["settings"]
-        if not isinstance(settings, dict) or set(settings) != set(EDITABLE):
-            raise WebError("只能修改页面列出的配置项")
-        for section, keys in EDITABLE.items():
-            required = set(keys) - {"contimeout"} if section == "general" else set(keys)
-            if not isinstance(settings[section], dict) or not required <= settings[section].keys() <= set(keys):
-                raise WebError("%s 配置项不完整或包含不支持的字段" % section)
+        settings = payload.get("settings", {})
+        if "settings" in payload:
+            if not isinstance(settings, dict) or set(settings) != set(EDITABLE):
+                raise WebError("只能修改页面列出的配置项")
+            for section, keys in EDITABLE.items():
+                required = set(keys) - {"contimeout"} if section == "general" else set(keys)
+                if not isinstance(settings[section], dict) or not required <= settings[section].keys() <= set(keys):
+                    raise WebError("%s 配置项不完整或包含不支持的字段" % section)
         destination_limits = payload.get("destination_limits", {})
         if not isinstance(destination_limits, dict):
             raise WebError("目的地限额格式无效")
-        return self._update_config(payload["version"], lambda raw, config: _apply_settings(raw, settings, destination_limits))
+        blacklist = payload.get("blacklist")
+        if "blacklist" in payload:
+            if not isinstance(blacklist, list) or any(not isinstance(path, str) for path in blacklist):
+                raise WebError("排除路径必须是精确的源相对路径数组")
+            blacklist = list(dict.fromkeys(blacklist))
+            if len(blacklist) > WEB_BLACKLIST_LIMIT:
+                raise WebError("为兼容 NAS 上的旧版 SQLite，页面最多保存 %d 条不同的排除路径" % WEB_BLACKLIST_LIMIT)
+
+        def apply(raw, config):
+            updated = _apply_settings(raw, settings, destination_limits)
+            if blacklist is not None:
+                updated["general"] = dict(updated.get("general", {}), blacklist=blacklist)
+            return updated
+
+        return self._update_config(payload["version"], apply)
 
     def rollback_config(self, payload):
         self._require_writable()

@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
 
-**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.6.0**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
+**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.6.1**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
 
 sync-scanner 是一个每天运行一次的本地账本工具：扫描 NAS 的文件元数据，只把新增或变化的文件交给 `rclone` 上传到 WebDAV。它使用 Python 标准库和 SQLite，不要求生产环境执行 `pip install`；CLI 和用户文案以中文为主。
 
@@ -456,7 +456,7 @@ sha256sum \
 
 ## 开发验证
 
-0.6.0 的本地验证覆盖标准库回归、真实 rclone 1.76.0 的本地 WebDAV 端到端测试、Python 3.8 的 Web 契约和浏览器交互，详见 [验证记录](docs/VALIDATION.md)。从仓库目录运行标准库测试：
+0.6.1 的本地验证覆盖标准库回归、真实 rclone 1.76.0 的本地 WebDAV 端到端测试、Python 3.8 的 Web 契约和浏览器交互，详见 [验证记录](docs/VALIDATION.md)。从仓库目录运行标准库测试：
 
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v

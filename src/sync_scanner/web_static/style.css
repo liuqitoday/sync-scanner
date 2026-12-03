@@ -51,9 +51,9 @@ button:disabled, button[aria-disabled="true"] { cursor: not-allowed; border-colo
 .primary:hover { border-color: var(--blue-deep); background: var(--blue-deep); color: white }
 .text-button { display: inline-flex; align-items: center; padding: 2px 0; border: 0; background: transparent; color: var(--blue); font-weight: 630; text-decoration: none }
 .text-button:hover { background: transparent; text-decoration: underline }
-input:not([type="checkbox"]), select, textarea { width: 100%; min-width: 0; min-height: 44px; padding: 8px 11px; border: 1px solid var(--line-control); border-radius: var(--radius-sm); color: var(--ink); background: var(--surface) }
+input:not([type="checkbox"], [type="radio"]), select, textarea { width: 100%; min-width: 0; min-height: 44px; padding: 8px 11px; border: 1px solid var(--line-control); border-radius: var(--radius-sm); color: var(--ink); background: var(--surface) }
 input:disabled, select:disabled, textarea:disabled { color: var(--muted); background: var(--paper); border-color: var(--line) }
-input[type="checkbox"] { accent-color: var(--blue); width: 17px; height: 17px; margin: 0 }
+input:is([type="checkbox"], [type="radio"]) { accent-color: var(--blue); width: 17px; height: 17px; margin: 0 }
 [aria-invalid="true"]:is(input, select, textarea) { border-color: var(--red) }
 
 .auth-shell { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 28px 16px }
@@ -213,6 +213,10 @@ td .path { margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap:
 .destination-card .run-section { margin: 12px 0 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0 }
 .destination-card .effective-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 6em) }
 .destination-card .effective-row .tag { justify-self: end }
+.policy-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; margin-bottom: 4px }
+.policy-heading h3 { margin: 0 }
+.policy-summary .text-button { margin-top: 3px }
+.policy-summary .notice { margin: 5px 0 0 }
 
 .settings-nav { display: flex; flex-wrap: wrap; gap: 2px 17px; margin-bottom: 11px; border-bottom: 1px solid var(--line) }
 .settings-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 5px 3px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 620; text-decoration: none }
@@ -254,9 +258,14 @@ legend { padding: 0 6px; font-size: 16px; font-weight: 680 }
 .rule-list { display: flex; flex-wrap: wrap; gap: 4px }
 .rule-list .tag { font-family: var(--mono); font-weight: 500 }
 .source-filter-empty { color: var(--muted); font-size: 13px }
-.blacklist-list { display: grid; gap: 5px }
-.blacklist-item { display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface) }
-.blacklist-path { min-width: 0; overflow-wrap: anywhere }
+.blacklist-editor { padding-top: 13px }
+.blacklist-editor label, .policy-confirm-field label { font-weight: 650 }
+.blacklist-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; margin: 5px 0 9px }
+.blacklist-entry button, .blacklist-item button { white-space: nowrap }
+.blacklist-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none }
+.blacklist-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 4px 0; border-top: 1px solid var(--line) }
+.blacklist-path { white-space: pre-wrap; overflow-wrap: anywhere }
+.blacklist-list .empty { padding: 7px 0 0; text-align: left }
 
 dialog { width: min(calc(100% - 24px), 638px); max-height: min(90vh, 760px); overflow: auto; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--surface); box-shadow: 0 12px 44px rgba(24, 38, 57, .16) }
 dialog::backdrop { background: rgba(24, 38, 57, .48) }
@@ -266,6 +275,24 @@ dialog::backdrop { background: rgba(24, 38, 57, .48) }
 .review-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 4px 10px; padding: 7px 0; border-top: 1px solid var(--line) }
 .review-values { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line) }
+.policy-destination { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; margin: 12px 0 8px; overflow-wrap: anywhere }
+.policy-destination .muted { margin-left: 6px }
+.policy-options { padding: 6px 12px 8px }
+.policy-options legend { font-size: 14px }
+.policy-option { display: flex; align-items: flex-start; gap: 9px; min-height: 44px; padding: 7px 0; cursor: pointer }
+.policy-option + .policy-option { border-top: 1px solid var(--line) }
+.policy-option input { flex: none; margin-top: 2px }
+.policy-option small { display: block; color: var(--muted) }
+.policy-preview { margin: 11px 0; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: var(--radius-sm); background: var(--amber-soft) }
+.policy-preview > p { margin-top: 4px }
+.policy-preview-examples { display: grid; gap: 3px; margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere }
+.policy-preview-examples:empty { display: none }
+.policy-preview-examples code { white-space: pre-wrap }
+.policy-confirm-field { margin: 10px 0 }
+.policy-confirm-field input { margin-top: 5px }
+#policy-feedback { margin: 11px 0 0 }
+#policy-save.policy-danger:not(:disabled) { border-color: var(--red); background: var(--red); color: var(--surface) }
+#policy-save.policy-danger:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--surface) }
 
 @media (max-width: 1020px) {
   .app { grid-template-columns: 184px minmax(0, 1fr) }

@@ -17,6 +17,7 @@ import time
 import unittest
 from unittest import mock
 
+from sync_scanner.change_guard import ChangeGuard
 from sync_scanner.config import load_config
 from sync_scanner.db import Manifest
 from sync_scanner.identity import fingerprint
@@ -318,7 +319,7 @@ os._exit(0)
             self.dashboard.run_detail(link.name)
         self.assertEqual(len(self.dashboard.history()), 1)
 
-    def test_config_view_exposes_blacklist_without_making_it_editable(self):
+    def test_config_view_exposes_blacklist_separately_from_standard_settings(self):
         self.raw["general"]["blacklist"] = ["photos/a.mov", "photos/b.zip"]
         self.path.write_text(json.dumps(self.raw))
         view = self.dashboard.config_view()
@@ -416,6 +417,7 @@ os._exit(0)
         self.dashboard.save_config(payload)
         current = json.loads(self.path.read_text())
         current["general"].update(upload_order="size_desc", rclone_config="changed.conf")
+        current["general"]["blacklist"] = ["retired/example.jpg"]
         current["sources"][0]["exclude"] = ["*.tmp"]
         current["destinations"][0]["maps"][0]["remote_base"] = "/new-A"
         current["destinations"][1].update(missing_policy="delete", confirm_delete=True)
@@ -430,12 +432,14 @@ os._exit(0)
         self.assertEqual(preview["destination_limits"], {"A": {"timeout": "2m", "bwlimit": None}})
         self.assertEqual(preview["settings"]["rotation"], current["rotation"])
         self.assertNotIn("rclone_config", preview["settings"]["general"])
+        self.assertNotIn("blacklist", preview["settings"]["general"])
         tokens = {key: preview[key] for key in ("version", "backup_version")}
         restored = self.dashboard.rollback_config(tokens)
         self.assertEqual(restored["settings"]["general"]["bwlimit"], "5M")
         updated = json.loads(self.path.read_text())
         self.assertEqual(updated["general"]["rclone_config"], "changed.conf")
         self.assertEqual(updated["general"]["upload_order"], "size_desc")
+        self.assertEqual(updated["general"]["blacklist"], current["general"]["blacklist"])
         self.assertEqual(updated["sources"], current["sources"])
         self.assertEqual(updated["destinations"][1:], current["destinations"][1:])
         self.assertEqual(updated["destinations"][0]["maps"], current["destinations"][0]["maps"])
@@ -618,6 +622,48 @@ class HTTPTests(WebFixture, unittest.TestCase):
         self.cookie = headers["Set-Cookie"].split(";", 1)[0]
         self.assertIn("HttpOnly; SameSite=Strict", headers["Set-Cookie"])
 
+    def seed_deletion_candidates(self):
+        self.raw["general"]["blacklist"] = ["retired/protected.jpg"]
+        self.raw["change_guard"] = {"enabled": True}
+        self.path.write_text(json.dumps(self.raw))
+        config = load_config(self.path)
+        source = config["sources"][0]
+        destination = config["destinations"][0]
+        mapped_signature = fingerprint(config, source, destination, destination["maps"][0])
+        manifest = Manifest(self.base / "state.db")
+        try:
+            source_id, destination_id = manifest.ids(source["name"], destination["name"])
+            with manifest.conn:
+                manifest.conn.execute("INSERT INTO guard_baseline VALUES(?,?,?)",
+                                      (source_id, ChangeGuard.identity(source), time.time()))
+                for path, signature, uploaded, status in (
+                    ("retired/eligible.jpg", mapped_signature, True, "missing"),
+                    ("retired/protected.jpg", mapped_signature, True, "missing"),
+                    ("retired/already-deleted.jpg", mapped_signature, True, "deleted"),
+                    ("retired/old-mapping.jpg", "obsolete-signature", True, "missing"),
+                    ("retired/never-uploaded.jpg", mapped_signature, False, "missing"),
+                ):
+                    inserted = manifest.conn.execute("""INSERT INTO file(
+                        source_id,rel_path,size,mtime_ns,inode,first_seen,last_seen,present)
+                        VALUES(?,?,11,1,1,1,1,0)""", (source_id, path))
+                    if uploaded:
+                        manifest.mark_ok(inserted.lastrowid, destination_id, signature, 11, 1)
+                        manifest.conn.execute("UPDATE upload SET status=? WHERE file_id=? AND dest_id=?",
+                                              (status, inserted.lastrowid, destination_id))
+        finally:
+            manifest.close()
+
+    def deletion_preview(self, destination="A"):
+        status, _, body = self.request("/api/config/deletion-policy?destination=" + destination)
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def deletion_confirmation(self):
+        preview = self.deletion_preview()
+        self.assertTrue(preview["preview_token"], preview)
+        return {"destination": "A", "version": preview["version"], "policy": "delete",
+                "preview_token": preview["preview_token"], "confirmation": "A"}
+
     def test_authentication_static_assets_session_and_logout(self):
         for path in ("/api/status", "/api/config", "/api/runs/anything"):
             self.assertEqual(self.request(path)[0], 401)
@@ -714,6 +760,216 @@ class HTTPTests(WebFixture, unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("bwlimit", json.loads(data)["destinations"][0])
 
+    def test_blacklist_patch_is_scoped_validated_and_preserved_by_legacy_save(self):
+        self.raw["general"]["blacklist"] = ["retired/old.jpg"]
+        self.path.write_text(json.dumps(self.raw))
+        self.login()
+        before = self.path.read_bytes()
+        version = self.payload()["version"]
+        invalid_changes = [{"blacklist": invalid} for invalid in
+                           (None, "retired/file.jpg", ["../escape.jpg"], ["/absolute.jpg"], ["dir\\file.jpg"], [7])]
+        invalid_changes.extend(({"blacklist": ["valid.jpg"], "destinations": []},
+                                {"blacklist": ["valid.jpg"], "sources": []},
+                                {"blacklist": ["valid.jpg"], "general": {"lock": "other.lock"}}))
+        for invalid in invalid_changes:
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.request("/api/config", {"version": version, **invalid})[0], 400)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertFalse(self.dashboard.backup_path.exists())
+
+        oversized = {"version": version, "blacklist": ["retired/%d.jpg" % index for index in range(901)]}
+        self.assertEqual(self.request("/api/config", oversized)[0], 400)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.dashboard.backup_path.exists())
+
+        replacement = ["retired/new copy.jpg", "相册/原图.jpg"]
+        status, _, body = self.request("/api/config", {"version": version, "blacklist": [*replacement, replacement[0]]})
+        self.assertEqual(status, 200, body)
+        view = json.loads(body)
+        self.assertEqual(view["blacklist"], replacement)
+        self.assertEqual(self.dashboard.backup_path.read_bytes(), before)
+        updated = json.loads(self.path.read_text())
+        self.assertEqual(updated, {**self.raw, "general": {**self.raw["general"], "blacklist": replacement}})
+        self.assertFalse(view["rollback_available"])
+
+        legacy = {"version": view["version"], "settings": view["settings"]}
+        del legacy["settings"]["general"]["contimeout"]
+        legacy["settings"]["general"]["bwlimit"] = "900K"
+        status, _, body = self.request("/api/config", legacy)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["blacklist"], replacement)
+        status, _, body = self.request("/api/config", {"version": json.loads(body)["version"], "blacklist": []})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["blacklist"], [])
+
+    def test_deletion_preview_filters_ledger_evidence_and_changes_only_config(self):
+        self.seed_deletion_candidates()
+        endpoint = "/api/config/deletion-policy"
+        self.assertEqual(self.request(endpoint + "?destination=A")[0], 401)
+        self.assertEqual(self.request(endpoint, {"destination": "A", "version": "old", "policy": "keep"})[0], 401)
+        self.login()
+        before = self.files()
+        with mock.patch.object(Manifest, "observe", side_effect=AssertionError("scan not allowed")), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("process launch not allowed")):
+            view = self.deletion_preview()
+            self.assertEqual(view["destination"], "A")
+            self.assertEqual(view["policy"], "keep")
+            self.assertTrue(view["guard_enabled"])
+            self.assertFalse(view["blocking_reason"])
+            self.assertEqual(view["preview"], {"count": 1, "examples": [{"source": "photos", "path": "retired/eligible.jpg"}]})
+            self.assertNotIn("private-marker", json.dumps(view))
+            self.assertEqual(self.deletion_preview("B")["preview"], {"count": 0, "examples": []})
+            self.assertEqual(self.files(), before)
+            payload = {"destination": "A", "version": view["version"], "policy": "delete",
+                       "preview_token": view["preview_token"], "confirmation": "A"}
+            self.assertTrue(payload["preview_token"])
+            self.assertEqual(self.request(endpoint, payload, headers={"Origin": "http://evil.invalid"})[0], 403)
+            status, _, body = self.request(endpoint, payload)
+            self.assertEqual(status, 200, body)
+            saved = json.loads(body)
+            self.assertEqual(json.loads(self.path.read_text()), {**self.raw, "destinations": [
+                {**self.raw["destinations"][0], "missing_policy": "delete", "confirm_delete": True},
+                *self.raw["destinations"][1:],
+            ]})
+            self.assertEqual(self.dashboard.backup_path.read_bytes(), before[str(self.path)][1])
+            self.assertFalse(saved["rollback_available"])
+            status, _, body = self.request(endpoint, {"destination": "A", "version": saved["version"], "policy": "keep"})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(self.deletion_preview()["policy"], "keep")
+            self.assertFalse(load_config(self.path)["destinations"][0]["confirm_delete"])
+        ignored = {str(self.path), str(self.dashboard.backup_path), str(self.base / "run.lock")}
+        self.assertEqual({path: data for path, data in self.files().items() if path not in ignored},
+                         {path: data for path, data in before.items() if path not in ignored})
+
+    def test_deletion_enable_requires_fresh_token_exact_name_and_same_version(self):
+        self.seed_deletion_candidates()
+        self.login()
+        endpoint = "/api/config/deletion-policy"
+        before = self.path.read_bytes()
+        for override in ({}, {"preview_token": "unissued"}, {"confirmation": "a"},
+                         {"destination": "B", "confirmation": "B"}):
+            with self.subTest(override=override):
+                payload = {**self.deletion_confirmation(), **override}
+                if not override:
+                    del payload["preview_token"]
+                self.assertIn(self.request(endpoint, payload)[0], (400, 409))
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertFalse(self.dashboard.backup_path.exists())
+
+        payload = self.deletion_confirmation()
+        with mock.patch("sync_scanner.web_data.time.monotonic", return_value=time.monotonic() + 121):
+            status, _, body = self.request(endpoint, payload)
+        self.assertEqual(status, 409, body)
+        self.assertEqual(json.loads(body)["code"], "PREVIEW_STALE")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.dashboard.backup_path.exists())
+
+        payload = self.deletion_confirmation()
+        manifest = Manifest(self.base / "state.db")
+        try:
+            with manifest.conn:
+                manifest.conn.execute("UPDATE file SET present=1 WHERE rel_path='retired/eligible.jpg'")
+        finally:
+            manifest.close()
+        status, _, body = self.request(endpoint, payload)
+        self.assertEqual(status, 409, body)
+        self.assertEqual(json.loads(body)["code"], "PREVIEW_STALE")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.dashboard.backup_path.exists())
+
+        payload = self.deletion_confirmation()
+        self.raw["general"]["bwlimit"] = "17M"
+        self.path.write_text(json.dumps(self.raw))
+        before = self.path.read_bytes()
+        status, _, body = self.request(endpoint, payload)
+        self.assertEqual(status, 409, body)
+        self.assertEqual(json.loads(body)["code"], "VERSION_CONFLICT")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.dashboard.backup_path.exists())
+
+    def test_deletion_policy_respects_guard_mapping_busy_and_readonly(self):
+        self.seed_deletion_candidates()
+        self.login()
+        endpoint = "/api/config/deletion-policy"
+        before = self.path.read_bytes()
+        payload = self.deletion_confirmation()
+        with RunLock(self.base / "run.lock"):
+            self.assertTrue(self.deletion_preview()["busy"])
+            status, _, body = self.request(endpoint, payload)
+            self.assertEqual(status, 409, body)
+            self.assertEqual(json.loads(body)["code"], "TASK_BUSY")
+        self.dashboard.readonly = True
+        self.assertTrue(self.deletion_preview()["readonly"])
+        self.assertEqual(self.request(endpoint, payload)[0], 403)
+        self.assertEqual(self.request(endpoint, {"destination": "A", "version": payload["version"], "policy": "keep"})[0], 403)
+        self.dashboard.readonly = False
+        self.assertEqual(self.path.read_bytes(), before)
+
+        payload = self.deletion_confirmation()
+        remote = self.base / "rclone.conf"
+        original_remote = remote.read_text()
+        remote.write_text(original_remote.replace("127.0.0.1:1/dav", "127.0.0.1:2/dav"))
+        blocked = self.deletion_preview()
+        self.assertEqual(blocked["version"], payload["version"])
+        self.assertTrue(blocked["blocking_reason"])
+        self.assertIsNone(blocked["preview_token"])
+        self.assertIn(self.request(endpoint, payload)[0], (400, 409))
+        self.assertEqual(self.path.read_bytes(), before)
+
+        remote.write_text(original_remote)
+        self.raw["change_guard"]["enabled"] = False
+        self.path.write_text(json.dumps(self.raw))
+        before = self.path.read_bytes()
+        blocked = self.deletion_preview()
+        self.assertFalse(blocked["guard_enabled"])
+        self.assertTrue(blocked["blocking_reason"])
+        self.assertIsNone(blocked["preview_token"])
+        self.assertIn(self.request(endpoint, {**payload, "version": blocked["version"]})[0], (400, 409))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.dashboard.backup_path.exists())
+
+    def test_deletion_preview_is_unavailable_during_hold_or_without_baseline(self):
+        self.seed_deletion_candidates()
+        self.login()
+        endpoint = "/api/config/deletion-policy"
+        status, _, body = self.request(endpoint, self.deletion_confirmation())
+        self.assertEqual(status, 200, body)
+        saved = json.loads(body)
+
+        manifest = Manifest(self.base / "state.db")
+        try:
+            guard = ChangeGuard(load_config(self.path), manifest)
+            guard.latch({"blocked": True, "reasons": ["simulated anomaly"], "sources": {}, "approval_token": None})
+            hold = guard.hold()
+            self.assertIsNotNone(hold)
+        finally:
+            manifest.close()
+
+        status, _, body = self.request(endpoint, {"destination": "A", "version": saved["version"], "policy": "keep"})
+        self.assertEqual(status, 200, body)
+        before = self.path.read_bytes()
+        blocked = self.deletion_preview()
+        self.assertEqual(blocked["policy"], "keep")
+        self.assertTrue(blocked["guard_enabled"])
+        self.assertTrue(blocked["blocking_reason"])
+        self.assertIsNone(blocked["preview"])
+        self.assertIsNone(blocked["preview_token"])
+
+        manifest = Manifest(self.base / "state.db")
+        try:
+            self.assertEqual(ChangeGuard(load_config(self.path), manifest).hold(), hold)
+            with manifest.conn:
+                manifest.conn.execute("DELETE FROM guard_hold")
+                manifest.conn.execute("DELETE FROM guard_baseline")
+        finally:
+            manifest.close()
+
+        blocked = self.deletion_preview()
+        self.assertTrue(blocked["guard_enabled"])
+        self.assertTrue(blocked["blocking_reason"])
+        self.assertIsNone(blocked["preview"])
+        self.assertIsNone(blocked["preview_token"])
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_slow_request_headers_release_the_single_worker_at_total_deadline(self):
         self.server.request_timeout = 0.3

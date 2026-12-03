@@ -198,6 +198,12 @@ class Manifest:
             sig = _fingerprint(config, source, dest, mapping)
         return bool(row and row["fingerprint"] == sig and row["parity_at"] and row["adopted_at"])
 
+    def guard_baseline_matches(self, source_name, identity):
+        if self.schema_version < 2:
+            return False
+        return self.conn.execute("""SELECT 1 FROM guard_baseline b JOIN source s ON s.id=b.source_id
+          WHERE s.name=? AND b.fingerprint=?""", (source_name, identity)).fetchone() is not None
+
     def observe(self, sources, allow_device_change=False):
         self.conn.executescript("""
         DROP TABLE IF EXISTS temp.observed;
@@ -303,40 +309,45 @@ class Manifest:
           """ + blacklist_sql + " " + cursor + " " + ordering + " LIMIT ?",
                                  (sid, did, sig, source["name"]) + blacklist_values + cursor_values + (limit,))
 
-    def _deletion_scope(self, source, dest, sig, blacklist):
+    def _deletion_scope(self, source, dest, sig, blacklist, recorded):
         """Shared predicate for deletion previews and execution.
 
         A candidate must have durable copy evidence for this exact mapping and
         version, must be absent from the current complete scan, and must not be
         inside a subtree that could not be read. The observed/scan_error tables
-        are populated by the caller for both plan and run, so preview and
-        execution use the same rule.
+        are populated by plan/run. The read-only Web projection uses the last
+        persisted presence recorded by persist_observation instead.
         """
         sid, did = self.ids(source["name"], dest["name"])
         blacklist_sql, blacklist_values = blacklist_clause("f.rel_path", blacklist)
         where = """f.source_id=? AND u.dest_id=? AND u.fingerprint=?
           AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL
-          AND u.size=f.size AND u.mtime_ns=f.mtime_ns
-          AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.source=? AND o.rel_path=f.rel_path)
+          AND u.size=f.size AND u.mtime_ns=f.mtime_ns"""
+        values = (sid, did, sig)
+        if recorded:
+            where += " AND f.present=0"
+        else:
+            where += """ AND NOT EXISTS(SELECT 1 FROM observed o WHERE o.source=? AND o.rel_path=f.rel_path)
           AND NOT EXISTS(SELECT 1 FROM scan_error e WHERE e.source=? AND
-            (e.prefix='' OR f.rel_path=e.prefix OR substr(f.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))""" + blacklist_sql
-        return where, (sid, did, sig, source["name"], source["name"]) + blacklist_values
+            (e.prefix='' OR f.rel_path=e.prefix OR substr(f.rel_path,1,length(e.prefix)+1)=e.prefix||'/'))"""
+            values += (source["name"], source["name"])
+        return where + blacklist_sql, values + blacklist_values
 
-    def deletion_candidates(self, source, dest, sig, limit=-1, blacklist=(), after=None):
+    def deletion_candidates(self, source, dest, sig, limit=-1, blacklist=(), after=None, *, recorded=False):
         """Files whose remote copy may be deleted under missing_policy=delete.
 
         ``after`` is a rel_path cursor so one permanently failing path cannot
         block every later path in the same run.
         """
-        where, values = self._deletion_scope(source, dest, sig, blacklist)
+        where, values = self._deletion_scope(source, dest, sig, blacklist, recorded)
         cursor, cursor_values = ("", ()) if after is None else (" AND f.rel_path>?", (after,))
         return self.conn.execute("""SELECT f.id AS file_id,f.rel_path,f.size,f.mtime_ns,
           u.status AS upload_status,u.last_error
           FROM file f JOIN upload u ON u.file_id=f.id WHERE """ + where + cursor +
                                  " ORDER BY f.rel_path LIMIT ?", values + cursor_values + (limit,))
 
-    def deletable_count(self, source, dest, sig, blacklist=()):
-        where, values = self._deletion_scope(source, dest, sig, blacklist)
+    def deletable_count(self, source, dest, sig, blacklist=(), *, recorded=False):
+        where, values = self._deletion_scope(source, dest, sig, blacklist, recorded)
         return self.conn.execute("SELECT count(*) FROM file f JOIN upload u ON u.file_id=f.id WHERE "
                                  + where, values).fetchone()[0]
 

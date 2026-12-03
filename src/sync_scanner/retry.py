@@ -25,12 +25,12 @@ class RetryState:
     def destination_identity(self, dest):
         return destination_identity_for_config(self.config, dest)
 
-    def destination(self, dest):
+    def destination(self, dest, *, identity=None):
         if self.db.schema_version < 3:
             return None
         _, did = self.db.ids(dest["maps"][0]["source"], dest["name"])
         row = self.db.conn.execute("SELECT * FROM retry_destination WHERE dest_id=?", (did,)).fetchone()
-        return dict(row) if row and row["fingerprint"] == self.destination_identity(dest) else None
+        return dict(row) if row and row["fingerprint"] == (identity or self.destination_identity(dest)) else None
 
     def state(self, row, destination=None):
         stopped = bool(row["retry_stopped"] or (self.policy["enabled"] and row["retry_failures"] >= self.policy["max_attempts"]))
@@ -45,8 +45,8 @@ class RetryState:
             waiting = True
         return "waiting" if waiting else "ready"
 
-    def destination_state(self, dest):
-        row = self.destination(dest)
+    def destination_state(self, dest, *, identity=None):
+        row = self.destination(dest, identity=identity)
         if not row:
             return {"state": "ready", "next_retry_at": None, "attempts": 0, "reason": None}
         stopped = bool(row["stopped"] or (self.policy["enabled"] and row["failures"] >= self.policy["max_attempts"]))

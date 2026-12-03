@@ -216,6 +216,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, self.server.dashboard.config_view())
             elif post and path == "/api/config":
                 self.respond(200, self.server.dashboard.save_config(self.body()))
+            elif not post and path == "/api/config/deletion-policy":
+                destinations = query.get("destination", [])
+                if len(destinations) != 1:
+                    raise WebError("请选择一个目的地")
+                self.respond(200, self.server.dashboard.deletion_policy_view(destinations[0]))
+            elif post and path == "/api/config/deletion-policy":
+                self.respond(200, self.server.dashboard.save_deletion_policy(self.body()))
             elif not post and path == "/api/config/rollback":
                 self.respond(200, self.server.dashboard.rollback_view())
             elif post and path == "/api/config/rollback":

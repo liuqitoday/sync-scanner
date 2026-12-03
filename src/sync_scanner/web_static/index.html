@@ -161,6 +161,19 @@
         <form id="settings-form" hidden>
           <div id="settings-fields" class="settings-grid"></div>
           <section id="destination-limits" class="section destination-limits" data-settings-panel="general" aria-label="目的地传输覆盖"></section>
+          <section id="blacklist-section" class="section filter-section" data-settings-panel="rules" aria-labelledby="blacklist-title" hidden>
+            <div class="section-title"><h2 id="blacklist-title">上传排除路径</h2><span id="blacklist-count" class="tag" role="status">0 条</span></div>
+            <p class="muted section-note">按相对于各源目录的文件路径逐字匹配。排除项不进入自动上传或镜像删除队列，不支持通配符或递归排除目录。</p>
+            <fieldset class="blacklist-editor" aria-labelledby="blacklist-title">
+              <label for="blacklist-input">源目录内的相对文件路径</label>
+              <div class="blacklist-entry">
+                <input id="blacklist-input" type="text" placeholder="相册/2026/照片.jpg" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="blacklist-error">
+                <button id="blacklist-add" type="button">添加到草稿</button>
+              </div>
+              <p id="blacklist-error" class="error small" role="status" hidden></p>
+              <ul id="blacklist" class="blacklist-list"></ul>
+            </fieldset>
+          </section>
           <div class="save-bar">
             <p id="settings-state" class="muted small" role="status"></p>
             <button type="button" id="reload-config">重新载入</button>
@@ -178,14 +191,9 @@
           <p class="muted section-note">这里显示每个源目录实际生效的包含和排除规则。要调整源筛选，请在 NAS 上修改配置并重新核对接管。</p>
           <div id="source-filters"></div>
         </section>
-        <section id="blacklist-section" class="section filter-section" data-settings-panel="rules" hidden>
-          <div class="section-title"><h2>上传排除路径</h2><span id="blacklist-count" class="tag">0 条</span></div>
-          <p class="muted section-note">匹配这些相对路径的文件不会自动上传，也不会被记为已备份。</p>
-          <div id="blacklist" class="blacklist-list"></div>
-        </section>
         <section id="mapping-section" class="section mapping-section" data-settings-panel="rules" hidden>
           <div class="section-title"><h2>源目录与目的地映射</h2><span class="tag">只读</span></div>
-          <p class="muted section-note">修改映射、账号或远端删除策略，请在 NAS 上操作并核对接管结果。</p>
+          <p class="muted section-note">修改映射或账号请在 NAS 上操作并核对接管结果。删除策略在对应的目的地详情中修改。</p>
           <div id="mappings"></div>
         </section>
       </section>
@@ -198,6 +206,35 @@
     <header class="dialog-header"><h2 id="config-review-title">确认配置变更</h2><p id="config-review-note" class="muted">保存后，下一次备份任务会读取新配置。</p></header>
     <div id="config-review-body" class="review-body"></div>
     <footer class="dialog-actions"><button type="button" id="cancel-config-review">取消</button><button type="button" class="primary" id="confirm-config-review">保存配置</button></footer>
+  </dialog>
+
+  <dialog id="deletion-policy-dialog" aria-labelledby="deletion-policy-title" aria-describedby="deletion-policy-note">
+    <header class="dialog-header"><h2 id="deletion-policy-title">删除策略</h2><p id="deletion-policy-note" class="muted">只保存下次备份任务使用的配置，不会立即删除远端文件。</p></header>
+    <form id="deletion-policy-form">
+      <p class="policy-destination">目的地：<strong id="policy-destination"></strong><span id="policy-current" class="muted small"></span></p>
+      <fieldset id="policy-options" class="policy-options" hidden>
+        <legend>选择策略</legend>
+        <label class="policy-option"><input type="radio" id="policy-keep" name="deletion-policy" value="keep"><span><strong>保留远端</strong><small>本地文件缺失时，保留已备份的远端副本。</small></span></label>
+        <label class="policy-option"><input type="radio" id="policy-delete" name="deletion-policy" value="delete"><span><strong>镜像删除</strong><small>下次任务可能删除本地已缺失且符合条件的远端副本。</small></span></label>
+      </fieldset>
+      <section id="policy-preview" class="policy-preview" aria-labelledby="policy-preview-title" hidden>
+        <h3 id="policy-preview-title">删除候选预览</h3>
+        <p id="policy-preview-summary"></p>
+        <p class="small muted">仅根据最近一次扫描的账本，不访问网盘。下次运行会重新核对，实际候选可能变化。</p>
+        <ul id="policy-preview-examples" class="policy-preview-examples" aria-label="文件路径样本"></ul>
+      </section>
+      <div id="policy-confirm-field" class="policy-confirm-field" hidden>
+        <label for="policy-confirmation">输入目的地名称以确认</label>
+        <p id="policy-confirm-note" class="small muted">名称必须与 <code id="policy-confirm-name"></code> 完全一致。</p>
+        <input id="policy-confirmation" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="policy-confirm-note">
+      </div>
+      <p id="policy-feedback" class="notice" role="status" tabindex="-1" hidden></p>
+      <footer class="dialog-actions">
+        <button type="button" id="policy-reload" hidden>重新读取策略</button>
+        <button type="button" id="policy-cancel">取消</button>
+        <button type="submit" id="policy-save" class="primary" disabled>保存策略</button>
+      </footer>
+    </form>
   </dialog>
 </body>
 </html>

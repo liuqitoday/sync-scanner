@@ -6,7 +6,8 @@ const state = {
   authenticated: false, authEpoch: 0, timer: null, fetching: false,
   refreshSeconds: 15, busy: false, dirty: false, loadingConfig: false,
   saving: false, configFeedback: "", configError: false, review: null,
-  loadingReview: false, runRequest: 0, runView: null, limitFields: [], order: []
+  loadingReview: false, runRequest: 0, runView: null, limitFields: [], order: [], blacklist: [],
+  policyEditor: null, policyFeedback: null
 };
 const count = (value) => value == null ? "—" : Number(value).toLocaleString("zh-CN");
 const date = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "—";
@@ -46,13 +47,20 @@ function signedOut(message = "") {
   state.authenticated = false;
   state.snapshot = state.config = state.runView = state.review = null;
   state.limitFields = [];
+  state.policyEditor = state.policyFeedback = null;
+  $('policy-confirmation').value = "";
+  for (const id of ["policy-destination", "policy-confirm-name", "policy-current", "policy-preview-summary", "policy-feedback"]) $(id).textContent = "";
+  state.blacklist = [];
+  $('blacklist-input').value = "";
+  showBlacklistError("");
   state.dirty = state.busy = state.saving = state.fetching = state.statusFailed = false;
   state.loadingConfig = state.loadingReview = state.configError = false;
   state.configFeedback = "";
   state.filters = {destination: "all", command: "all", result: "all"};
   clearTimeout(state.timer);
   if ($('config-review').open) $('config-review').close();
-  for (const id of ["activity", "destinations", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config"]) $(id).replaceChildren();
+  if ($('deletion-policy-dialog').open) $('deletion-policy-dialog').close();
+  for (const id of ["activity", "destinations", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
   $('boot').hidden = $('app').hidden = true;
   $('login').hidden = false;
   $('token').value = "";
@@ -79,7 +87,7 @@ async function api(path, data) {
   const value = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login" && state.authenticated && epoch === state.authEpoch) {
-      signedOut(state.dirty ? "会话已过期，未保存的修改已丢弃。请重新登录。" : "会话已过期，请重新登录。");
+      signedOut(hasConfigDraft() ? "会话已过期，未保存的修改已丢弃。请重新登录。" : "会话已过期，请重新登录。");
     }
     throw new ApiError(value.error || "控制台暂时无法处理请求。", response.status, value.code);
   }
@@ -263,8 +271,7 @@ function renderDestinationPage() {
       const mapping = node("section", null, "run-section");
       mapping.append(node("h3", "路径映射"));
       for (const entry of dest.maps) mapping.append(node("p", `${roots.get(entry.source) || entry.source} → ${dest.remote}:${entry.remote_base}`, "mapping-line"));
-      mapping.append(node("p", dest.missing_policy === "delete" ? "镜像删除：本地文件删除后，符合条件的远端副本也会删除。" : "保留远端：删除本地文件不会删除远端副本。", "small muted"));
-      card.append(mapping);
+      card.append(mapping, deletionPolicySummary(dest, data.readonly));
       const effective = data.effective?.destinations.find(value => value.name === dest.name);
       if (effective) {
         const limits = node("section", null, "run-section");
@@ -282,6 +289,156 @@ function renderDestinationPage() {
     list.append(card);
   }
   replaceStable(target, ...(selected ? [routeLink("返回目的地列表", "#destinations")] : []), node("p", ledgerTime(data), "muted small"), list);
+}
+
+const deletionPolicyEndpoint = "/api/config/deletion-policy";
+const policyNames = {keep: "保留远端", delete: "镜像删除"};
+
+function deletionPolicySummary(destination, readonly) {
+  const mirrored = destination.missing_policy === "delete", key = `deletion-policy:${destination.name}`;
+  const section = node("section", null, "run-section policy-summary");
+  const heading = node("div", null, "policy-heading");
+  const control = node("button", readonly ? "查看删除策略" : "修改删除策略", "text-button");
+  heading.append(node("h3", "删除策略"), tag(policyNames[mirrored ? "delete" : "keep"], mirrored ? "wait" : "ok"));
+  control.type = "button";
+  control.dataset.focusKey = key;
+  control.onclick = () => openDeletionPolicy(destination.name);
+  section.append(heading, node("p", mirrored ? "本地文件缺失后，备份任务可能删除符合条件的远端副本。"
+    : "本地文件缺失不会触发远端删除。", "muted"), control);
+  if (state.policyFeedback?.destination === destination.name) {
+    const feedback = node("p", state.policyFeedback.message, "notice info");
+    feedback.setAttribute("role", "status");
+    section.append(feedback);
+  }
+  return section;
+}
+
+function updatePolicyControls() {
+  const editor = state.policyEditor, dialog = $('deletion-policy-dialog');
+  if (!editor || !dialog.open) return;
+  const {view, selection, loading, saving, stale, error} = editor;
+  const enabling = view?.policy === "keep" && selection === "delete";
+  const readonly = !!(view?.readonly || state.snapshot?.readonly);
+  const busy = !!(view?.busy || state.busy);
+  const draft = hasConfigDraft();
+  const previewReady = !!(view?.preview && view.preview_token && view.guard_enabled && !view.blocking_reason && !stale);
+  const confirmation = $('policy-confirmation');
+  const blocked = !view || readonly || busy || draft || loading || saving || stale || state.loadingConfig || state.saving;
+  dialog.setAttribute("aria-busy", String(loading || saving));
+  $('policy-options').hidden = !view;
+  $('policy-options').disabled = readonly || loading || saving;
+  $('policy-preview').hidden = !enabling;
+  $('policy-preview-examples').hidden = stale;
+  $('policy-preview-summary').textContent = stale ? "候选预览已失效，请重新读取策略。"
+    : view?.preview ? `当前账本中有 ${count(view.preview.count)} 个删除候选文件。` : "当前没有可供确认的候选预览。";
+  $('policy-confirm-field').hidden = !enabling || !previewReady || readonly;
+  confirmation.readOnly = loading || saving;
+  $('policy-save').disabled = blocked || selection === view.policy || (enabling && (!previewReady || confirmation.value !== editor.destination));
+  $('policy-save').classList.toggle("policy-danger", enabling);
+  $('policy-save').textContent = enabling ? "保存镜像删除策略" : "保存策略";
+  $('policy-cancel').disabled = saving;
+  $('policy-cancel').textContent = readonly ? "关闭" : "取消";
+  $('policy-reload').hidden = !error && !stale && !busy && !(enabling && view.guard_enabled && !previewReady);
+  $('policy-reload').disabled = loading || saving;
+  const message = saving ? "正在保存删除策略…" : loading ? "正在读取删除策略…" : error
+    || (readonly ? "当前服务为只读模式，不能修改策略。" : busy ? "任务正在运行，结束后请重新读取策略再保存。"
+      : draft ? "设置有未保存的草稿。请先回到设置保存或放弃草稿，再修改删除策略。"
+      : enabling && !view.guard_enabled ? "请先在设置中开启并保存异常变更保护。这里不会自动开启保护。"
+      : enabling ? view.blocking_reason || (!previewReady ? "无法核对删除候选，请重新读取策略。" : "") : "");
+  const feedback = $('policy-feedback');
+  feedback.hidden = !message;
+  feedback.className = `notice${error && !loading && !saving ? " error" : loading || saving ? " info" : ""}`;
+  if (feedback.textContent !== message) feedback.textContent = message;
+}
+
+async function loadDeletionPolicy() {
+  const editor = state.policyEditor;
+  if (!editor || editor.loading || editor.saving) return;
+  const reloadFocused = document.activeElement === $('policy-reload');
+  editor.loading = true;
+  editor.error = "";
+  updatePolicyControls();
+  try {
+    const query = new URLSearchParams({destination: editor.destination});
+    const view = await api(`${deletionPolicyEndpoint}?${query}`);
+    if (state.policyEditor !== editor || !$('deletion-policy-dialog').open) return;
+    if (view.destination !== editor.destination || !Object.hasOwn(policyNames, view.policy) || typeof view.version !== "string") {
+      throw new ApiError("无法确认当前删除策略，请重新读取。");
+    }
+    if (!editor.view || editor.selection === editor.view.policy) editor.selection = view.policy;
+    editor.view = view;
+    editor.stale = false;
+    state.busy = view.busy;
+    $('policy-current').textContent = `已保存：${policyNames[view.policy]}`;
+    $('policy-keep').checked = editor.selection === "keep";
+    $('policy-delete').checked = editor.selection === "delete";
+    $('policy-confirmation').value = "";
+    $('policy-preview-examples').replaceChildren(...(view.preview?.examples || []).map(example => {
+      const item = node("li");
+      item.append(node("strong", example.source), document.createTextNode(" / "), node("code", example.path));
+      return item;
+    }));
+  } catch (error) {
+    if (state.policyEditor === editor) {editor.error = error.message; editor.stale = true;}
+  } finally {
+    editor.loading = false;
+    if (state.policyEditor === editor && $('deletion-policy-dialog').open) {
+      updateSaveState();
+      if (reloadFocused) {
+        const next = !$('policy-reload').hidden ? $('policy-reload') : $('policy-options').disabled ? $('policy-cancel')
+          : $(editor.selection === "delete" ? "policy-delete" : "policy-keep");
+        next.focus({preventScroll: true});
+      }
+    }
+  }
+}
+
+function openDeletionPolicy(destination) {
+  const dialog = $('deletion-policy-dialog');
+  if (dialog.open) return;
+  state.policyEditor = {destination, view: null, selection: "keep", loading: false, saving: false, stale: false, error: ""};
+  $('policy-destination').textContent = $('policy-confirm-name').textContent = destination;
+  $('policy-current').textContent = $('policy-confirmation').value = "";
+  dialog.showModal();
+  $('policy-cancel').focus();
+  loadDeletionPolicy();
+}
+
+async function saveDeletionPolicy(event) {
+  event.preventDefault();
+  const editor = state.policyEditor, dialog = $('deletion-policy-dialog');
+  if (!editor || !dialog.open || $('policy-save').disabled) return;
+  const {destination, view, selection: policy} = editor, payload = {destination, version: view.version, policy};
+  if (policy === "delete") Object.assign(payload, {preview_token: view.preview_token, confirmation: $('policy-confirmation').value});
+  editor.saving = true;
+  editor.error = "";
+  updateSaveState();
+  try {
+    const config = await api(deletionPolicyEndpoint, payload);
+    if (state.policyEditor !== editor || !dialog.open) return;
+    state.policyFeedback = {destination, message: "删除策略已保存，下一次备份任务生效。"};
+    state.busy = config.busy;
+    if (state.config && !hasConfigDraft()) {
+      renderConfig(config);
+      setConfigFeedback("");
+    }
+    if (state.snapshot) {
+      state.snapshot = {...state.snapshot, destinations: config.destinations, effective: config.effective, stale: true};
+      if (state.route.page === "destinations") renderDestinationPage();
+    }
+    dialog.close();
+    refresh();
+  } catch (error) {
+    if (state.policyEditor !== editor || !dialog.open) return;
+    editor.stale = error.status === 409 || error.status === 403;
+    editor.error = `${error.message}${editor.stale ? " 请重新读取策略；启用镜像删除前需再次核对候选并输入目的地名称。" : ""}`;
+  } finally {
+    editor.saving = false;
+    if (state.policyEditor === editor) {
+      updateSaveState();
+      if (editor.error && dialog.open) ($('policy-reload').hidden ? $('policy-feedback') : $('policy-reload')).focus();
+    }
+  }
 }
 
 const runDestinations = run => [...new Set([...Object.keys(run.destinations || {}), ...(run.activity?.destinations || [])])];
@@ -597,6 +754,8 @@ const fields = {
 };
 const effectiveLabels = [["bwlimit", "上传限速"], ["max_transfer", "传输预算"], ["max_duration", "运行时长"], ["timeout", "HTTP 超时"], ["contimeout", "连接超时"]];
 const settingsPanel = section => ["retry", "change_guard"].includes(section) ? "protection" : section;
+const hasConfigDraft = () => state.dirty || $('blacklist-input').value !== "";
+const blacklistRemovalWarning = "移除排除项后，文件可能重新进入上传队列；在启用镜像删除的目的地，也可能重新成为删除候选。";
 
 function setConfigFeedback(text, error = false) {
   state.configFeedback = text;
@@ -607,19 +766,20 @@ function setConfigFeedback(text, error = false) {
 function updateSaveState() {
   const {config, busy, loadingConfig, loadingReview, saving, dirty} = state, readonly = config?.readonly;
   $('settings-form').setAttribute("aria-busy", state.saving ? "true" : "false");
-  const unavailable = !config || saving || loadingConfig || loadingReview;
+  const unavailable = !config || saving || loadingConfig || loadingReview || state.policyEditor?.saving;
   const canWrite = !unavailable && !busy && !readonly;
   $('settings-form').querySelectorAll('fieldset').forEach(group => {group.disabled = saving || loadingConfig || !!readonly;});
   $('reload-config').disabled = saving || loadingConfig || loadingReview;
   $('save-config').disabled = !canWrite || !dirty;
-  $('rollback-config').disabled = !canWrite || dirty || !config?.rollback_available;
+  $('rollback-config').disabled = !canWrite || hasConfigDraft() || !config?.rollback_available;
   $('rollback-config').title = config?.rollback_available ? "先核对要恢复的配置" : "没有可恢复的配置";
   $('confirm-config-review').disabled = !canWrite;
   $('cancel-config-review').disabled = saving;
   const feedback = saving ? "正在保存配置…" : loadingConfig ? "正在读取配置…" : loadingReview ? "正在读取上一版本…"
-    : readonly ? "当前服务为只读模式" : state.configFeedback || (busy ? "任务正在运行，结束后可刷新状态再保存" : dirty ? "有未保存的修改" : "没有未保存的修改");
+    : readonly ? "当前服务为只读模式" : state.configFeedback || (busy ? "任务正在运行，结束后可刷新状态再保存" : dirty ? "有未保存的修改" : hasConfigDraft() ? "填写的路径还未添加到草稿" : "没有未保存的修改");
   if ($('settings-state').textContent !== feedback) $('settings-state').textContent = feedback;
   $('settings-state').classList.toggle("error", state.configError && !unavailable);
+  updatePolicyControls();
 }
 
 function markDirty(event) {
@@ -755,11 +915,65 @@ function applySettingsGroup() {
   });
 }
 
+function showBlacklistError(message) {
+  const feedback = $('blacklist-error'), input = $('blacklist-input');
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  if (message) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+function renderBlacklist() {
+  const list = $('blacklist');
+  $('blacklist-count').textContent = `${state.blacklist.length} 条`;
+  list.replaceChildren(...(state.blacklist.length ? state.blacklist.map((path, index) => {
+    const item = node("li", null, "blacklist-item"), remove = node("button", "移除");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `移除 ${path}`);
+    remove.onclick = () => {
+      state.blacklist.splice(index, 1);
+      renderBlacklist();
+      markDirty();
+      const next = list.querySelectorAll("button")[Math.min(index, state.blacklist.length - 1)];
+      (next || $('blacklist-input')).focus();
+    };
+    item.append(node("code", path, "blacklist-path"), remove);
+    return item;
+  }) : [node("li", "当前没有排除路径。", "empty")]));
+}
+
+function addBlacklistPath() {
+  if ($('blacklist-add').matches(":disabled")) return;
+  const input = $('blacklist-input'), path = input.value;
+  if (!path.trim() || /[\u0000-\u001f\u007f\\]/.test(path) || /^[a-z]:\//i.test(path)
+      || path.split("/").some(part => ["", ".", ".."].includes(part))) {
+    showBlacklistError("请输入源目录内的相对文件路径，使用 / 分隔，不要包含绝对路径、空段、. 或 ..。");
+  } else if (state.blacklist.includes(path)) {
+    showBlacklistError("此路径已在排除列表中。");
+  } else {
+    state.blacklist.push(path);
+    input.value = "";
+    showBlacklistError("");
+    renderBlacklist();
+    markDirty();
+  }
+  input.focus();
+}
+
+function blacklistDiff(paths) {
+  const saved = new Set(state.config.blacklist || []), draft = new Set(paths);
+  return {added: paths.filter(path => !saved.has(path)), removed: [...saved].filter(path => !draft.has(path))};
+}
+
 function renderConfig(config) {
   state.config = config;
   state.busy = config.busy;
   state.dirty = false;
   state.order = [...config.settings.rotation.destinations];
+  state.blacklist = [...(config.blacklist || [])];
+  $('blacklist-input').value = "";
+  showBlacklistError("");
+  renderBlacklist();
   $('settings-fields').replaceChildren(...Object.entries(fields).map(([section, spec]) => {
     const group = node("fieldset");
     group.dataset.settingsPanel = settingsPanel(section);
@@ -776,7 +990,7 @@ function renderConfig(config) {
 
 async function loadConfig() {
   if (state.saving || state.loadingConfig || state.loadingReview) return;
-  if (state.dirty && !confirm("重新载入会丢弃当前未保存的修改。继续吗？")) return;
+  if (hasConfigDraft() && !confirm("重新载入会丢弃当前未保存的修改。继续吗？")) return;
   const epoch = state.authEpoch;
   state.loadingConfig = true;
   $('settings-retry').hidden = true;
@@ -835,14 +1049,6 @@ function renderConfigRules(config) {
       card.append(header, rules);
       return card;
     }));
-    const blacklist = Array.isArray(config.blacklist) ? config.blacklist : [];
-    $('blacklist-section').hidden = false;
-    $('blacklist-count').textContent = `${blacklist.length} 条`;
-    $('blacklist').replaceChildren(...(blacklist.length ? blacklist.map(path => {
-      const item = node("div", null, "blacklist-item");
-      item.append(tag("跳过", "bad"), node("code", path, "blacklist-path"));
-      return item;
-    }) : [node("span", "当前没有黑名单文件", "source-filter-empty")]));
     $('mapping-section').hidden = false;
     $('mappings').replaceChildren(...config.destinations.map(dest => {
       const item = node("div", null, "mapping");
@@ -899,6 +1105,12 @@ function validateField(input, group) {
 }
 
 function readConfigDraft() {
+  const blacklistInput = $('blacklist-input');
+  if (blacklistInput.value !== "") {
+    showBlacklistError("请先添加此路径，或清空后再检查变更。");
+    validateField(blacklistInput, "rules");
+    return null;
+  }
   const settings = JSON.parse(JSON.stringify(state.config.settings)), limits = Object.create(null);
   settings.rotation.destinations = [...state.order];
   for (const input of $('settings-fields').querySelectorAll("[data-section]")) {
@@ -922,7 +1134,10 @@ function readConfigDraft() {
       limits[name][key] = value;
     }
   }
-  return {version: state.config.version, settings, destination_limits: limits};
+  const payload = {version: state.config.version, settings, destination_limits: limits};
+  const {added, removed} = blacklistDiff(state.blacklist);
+  if (added.length || removed.length) payload.blacklist = [...state.blacklist];
+  return payload;
 }
 
 function configValue(value) {
@@ -931,7 +1146,7 @@ function configValue(value) {
   return Array.isArray(value) ? value.join(" → ") : String(value);
 }
 
-function configDiff(payload) {
+function configDiff(payload, blacklist) {
   const changes = [], labels = new Map(effectiveLabels);
   for (const [section, spec] of Object.entries(fields)) {
     for (const [key, label] of spec.fields) {
@@ -947,17 +1162,24 @@ function configDiff(payload) {
         value == null ? `继承 ${payload.settings.general[key]}` : `独立 ${value}`]);
     }
   }
+  if (blacklist) {
+    for (const path of blacklist.added) changes.push([`上传排除路径 / ${path}`, "不在排除列表", "加入排除列表"]);
+    for (const path of blacklist.removed) changes.push([`上传排除路径 / ${path}`, "在排除列表中", "移除排除项"]);
+  }
   return changes;
 }
 
 function showReview(payload, rollback = false) {
-  const changes = configDiff(payload);
+  const blacklist = !rollback && payload.blacklist ? blacklistDiff(payload.blacklist) : null;
+  const changes = configDiff(payload, blacklist);
   if (!changes.length) {
     state.dirty = false;
     setConfigFeedback("没有需要保存的变更。");
     return;
   }
-  state.review = rollback ? {version: payload.version, backup_version: payload.backup_version} : payload;
+  const blacklistOnly = blacklist && changes.length === blacklist.added.length + blacklist.removed.length;
+  state.review = rollback ? {version: payload.version, backup_version: payload.backup_version}
+    : blacklistOnly ? {version: payload.version, blacklist: payload.blacklist} : payload;
   const list = node("dl", null, "review-list");
   for (const [label, before, after] of changes) {
     const row = node("div", null, "review-row"), values = node("dd", null, "review-values");
@@ -967,9 +1189,10 @@ function showReview(payload, rollback = false) {
   }
   $('config-review-title').textContent = rollback ? "确认恢复上一版本" : "确认配置变更";
   $('config-review-note').textContent = rollback
-    ? "只恢复可在线编辑的设置，下一次任务生效。不会恢复已删除的文件或账本。"
+    ? "只恢复常用设置，下一次任务生效。不会恢复排除路径、删除策略、已删除的文件或账本。"
+    : blacklistOnly ? "下一次备份任务会读取新的上传排除路径。保存不会立即修改远端文件或账本。"
     : "保存后，下一次备份任务读取新配置；已设的独立限额不会随全局默认值变更。";
-  $('config-review-body').replaceChildren(list);
+  $('config-review-body').replaceChildren(...(blacklist?.removed.length ? [node("p", blacklistRemovalWarning, "notice"), list] : [list]));
   $('confirm-config-review').textContent = rollback ? "恢复配置" : "保存配置";
   $('config-review').showModal();
   $('cancel-config-review').focus();
@@ -983,7 +1206,7 @@ async function prepareRollback() {
   updateSaveState();
   try {
     const payload = await api('/api/config/rollback');
-    if (epoch !== state.authEpoch || state.route.page !== "settings" || state.dirty) return;
+    if (epoch !== state.authEpoch || state.route.page !== "settings" || hasConfigDraft()) return;
     if (payload.version !== state.config.version) setConfigFeedback("配置已更新，请重新载入后再恢复。", true);
     else showReview(payload, true);
   } catch (error) {
@@ -1059,7 +1282,7 @@ function applyRoute(moveFocus = true) {
   }
   const titles = {
     overview: ["备份总览", "检查今日备份目标和需要处理的问题。"],
-    destinations: ["目的地", "查看各网盘的账本状态、重试队列和传输限制。"],
+    destinations: ["目的地", "查看各网盘的账本状态、重试队列和备份策略。"],
     history: ["运行记录", "查看日志保留范围内最近 50 次运行。"],
     run: ["运行详情", "核对本次任务的结果、原因和文件事件。"],
     settings: ["设置", "管理备份策略。计划任务的执行时间仍由 NAS 管理。"]
@@ -1176,7 +1399,7 @@ $('login-form').addEventListener('submit', async event => {
 $('toggle-token').onclick = () => setTokenVisibility($('token').type === "password");
 $('boot-retry').onclick = checkSession;
 $('logout').onclick = async () => {
-  if (state.dirty && !confirm("退出会丢弃未保存的修改。继续吗？")) return;
+  if (hasConfigDraft() && !confirm("退出会丢弃未保存的修改。继续吗？")) return;
   $('logout').disabled = true;
   try {await api('/api/logout', {}); signedOut();}
   catch (error) {if (state.authenticated) notice(error.message);}
@@ -1197,11 +1420,38 @@ for (const [key, id] of [["result", "history-filter"], ["destination", "history-
   };
 }
 $('reload-config').onclick = $('settings-retry').onclick = loadConfig;
+$('blacklist-add').onclick = addBlacklistPath;
+$('blacklist-input').addEventListener("input", () => {showBlacklistError(""); updateSaveState();});
+$('blacklist-input').addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); addBlacklistPath();}
+});
+$('policy-keep').onchange = $('policy-delete').onchange = event => {
+  if (!state.policyEditor || !event.target.checked) return;
+  state.policyEditor.selection = event.target.value;
+  $('policy-confirmation').value = "";
+  updatePolicyControls();
+};
+$('policy-confirmation').oninput = updatePolicyControls;
+$('policy-reload').onclick = loadDeletionPolicy;
+$('policy-cancel').onclick = () => $('deletion-policy-dialog').close();
+$('deletion-policy-form').onsubmit = saveDeletionPolicy;
+$('deletion-policy-dialog').addEventListener("cancel", event => {if (state.policyEditor?.saving) event.preventDefault();});
+$('deletion-policy-dialog').addEventListener("close", () => {
+  if ($('deletion-policy-dialog').open) return;
+  const editor = state.policyEditor;
+  state.policyEditor = null;
+  $('policy-confirmation').value = "";
+  if (!state.authenticated || !editor) return;
+  const opener = [...$('destination-content').querySelectorAll('.policy-summary button')].find(button =>
+    button.dataset.focusKey === `deletion-policy:${editor.destination}` && !button.closest('[hidden]'));
+  (opener || $('page-title')).focus({preventScroll: true});
+  updateSaveState();
+});
 $('rollback-config').onclick = prepareRollback;
 $('cancel-config-review').onclick = () => $('config-review').close();
 $('confirm-config-review').onclick = saveReview;
 $('config-review').addEventListener('close', () => {state.review = null;});
 $('config-review').addEventListener('cancel', event => {if (state.saving) event.preventDefault();});
-window.addEventListener('beforeunload', event => {if (state.dirty) {event.preventDefault(); event.returnValue = "";}});
+window.addEventListener('beforeunload', event => {if (hasConfigDraft()) {event.preventDefault(); event.returnValue = "";}});
 window.addEventListener('hashchange', () => applyRoute());
 checkSession();

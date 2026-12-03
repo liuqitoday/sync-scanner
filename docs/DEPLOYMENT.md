@@ -1,22 +1,22 @@
-# NAS 部署与首次运行（0.6.0）
+# NAS 部署与首次运行（0.6.1）
 
 适用于 DS920+、DSM、Python 3.8+ 和 rclone v1.76.0 linux-amd64。每天执行一次脚本，由配置中的 rotation 选择当天目的地。此版本没有文件快照或历史版本。
 
 ## 1. 准备部署文件
 
-本机运行 `python3 scripts/build-release.py` 可生成 `dist/sync-scanner-0.6.0.tar.gz` 及 `.sha256`。压缩包只包含源码、静态页面、测试、示例配置、迁移工具与文档，不包含实际凭据、账本或日志。将包和校验文件复制到 NAS 的备份源以外目录，例如 `/volume1/backup/releases`：
+本机运行 `python3 scripts/build-release.py` 可生成 `dist/sync-scanner-0.6.1.tar.gz` 及 `.sha256`。压缩包只包含源码、静态页面、测试、示例配置、迁移工具与文档，不包含实际凭据、账本或日志。将包和校验文件复制到 NAS 的备份源以外目录，例如 `/volume1/backup/releases`：
 
 ```sh
 cd /volume1/backup/releases
-sha256sum -c sync-scanner-0.6.0.tar.gz.sha256
-tar -xzf sync-scanner-0.6.0.tar.gz
-cd sync-scanner-0.6.0
+sha256sum -c sync-scanner-0.6.1.tar.gz.sha256
+tar -xzf sync-scanner-0.6.1.tar.gz
+cd sync-scanner-0.6.1
 sha256sum -c SHA256SUMS
 ```
 
 首次安装时将解压目录中的 `src`、`scripts`、`docs`、`README.md` 和 `config.example.json` 复制到 `/volume1/backup/sync-scanner`，另建 `bin` 存放经发布 SHA-256 核对的 rclone linux-amd64。无需 pip 或第三方 Python 包。
 
-已有部署升级时先确保 DSM 的每日任务不会在文件替换期间启动，等待正在执行的程序结束，使用 [README 的 SQLite backup 方法](../README.md#账本备份与恢复演练) 保存一致账本、`config.json` 和原 `rclone.conf`，再替换代码。不要覆盖现有配置、口令、账本和日志。从 0.5.3 升级到 0.6.0 不修改账本结构，只需重启 Web 服务，无需重新接管或重跑备份。旧 schema 1/2 在首次写入命令时自动增量迁移为 3；不能让更旧的程序打开 schema 3。
+已有部署升级时先确保 DSM 的每日任务不会在文件替换期间启动，等待正在执行的程序结束，使用 [README 的 SQLite backup 方法](../README.md#账本备份与恢复演练) 保存一致账本、`config.json` 和原 `rclone.conf`，再替换代码。不要覆盖现有配置、口令、账本和日志。从 0.5.3 或 0.6.0 升级到 0.6.1 不修改账本结构，也不改变已保存的删除策略和上传排除路径；替换代码后只需重启 Web 服务，无需重新接管或重跑备份。旧 schema 1/2 在首次写入命令时自动增量迁移为 3；不能让更旧的程序打开 schema 3。
 
 ### 0.4.1 账号身份升级
 

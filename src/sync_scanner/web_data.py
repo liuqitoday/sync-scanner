@@ -104,7 +104,9 @@ def effective_config(config):
     general = config["general"]
     destinations = []
     for dest in config["destinations"]:
-        item = {"name": dest["name"], "overrides": overridden_limits(dest)}
+        item = {"name": dest["name"], "missing_policy": dest.get("missing_policy", "keep"),
+                "confirm_delete": bool(dest.get("confirm_delete", False)),
+                "overrides": overridden_limits(dest)}
         item.update(effective_limits(general, dest))
         destinations.append(item)
     return {"general": effective_limits(general), "destinations": destinations}

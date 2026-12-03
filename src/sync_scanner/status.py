@@ -16,7 +16,8 @@ def read_status(config, db, destinations, change_guard=None, retry=None):
     result["last_run"] = dict(last) if last else None
     for dest in destinations:
         gate = retry.destination_state(dest)
-        report = {"ok": 0, "pending": 0, "failed": 0, "missing": 0, "deleted": 0, "remote_only": 0, "blocked": False,
+        report = {"ok": 0, "pending": 0, "failed": 0, "missing": 0, "deleted": 0, "deletable": 0,
+                  "remote_only": 0, "blocked": False,
                   "ready": 0, "retry_waiting": 0, "retry_stopped": 0, "retry_files": [],
                   "retry_destination": gate, "next_retry_at": None}
         for mapping in dest["maps"]:
@@ -26,6 +27,8 @@ def read_status(config, db, destinations, change_guard=None, retry=None):
             counts = db.upload_counts(source["name"], dest["name"], sig, blacklist)
             report["missing"] += counts["missing"]
             report["deleted"] += counts["deleted"]
+            if dest.get("missing_policy") == "delete":
+                report["deletable"] += counts["deletable"]
             report["ok"] += counts["ok_count"]
             report["pending"] += counts["total"] - counts["missing"] - counts["deleted"] - counts["ok_count"]
             report["failed"] += counts["failed"]

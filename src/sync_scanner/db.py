@@ -380,10 +380,13 @@ class Manifest:
                    " AND f.size=u.size AND f.mtime_ns=u.mtime_ns")
         missing_test = "f.present=0 AND (u.status IS NULL OR u.status!='deleted')"
         deleted_test = "f.present=0 AND u.status='deleted'"
+        deletable_test = ("f.present=0 AND u.status IN ('ok','missing') AND u.uploaded_at IS NOT NULL"
+                          " AND f.size=u.size AND f.mtime_ns=u.mtime_ns")
         return self.conn.execute(
             "SELECT COUNT(*) AS total,"
             " COALESCE(SUM(CASE WHEN " + missing_test + " THEN 1 ELSE 0 END),0) AS missing,"
             " COALESCE(SUM(CASE WHEN " + deleted_test + " THEN 1 ELSE 0 END),0) AS deleted,"
+            " COALESCE(SUM(CASE WHEN " + deletable_test + " THEN 1 ELSE 0 END),0) AS deletable,"
             " COALESCE(SUM(CASE WHEN COALESCE((" + ok_test + "),0)=1 THEN 1 ELSE 0 END),0) AS ok_count,"
             " COALESCE(SUM(CASE WHEN f.present=1 AND COALESCE((" + ok_test + "),0)=0"
             " AND u.status='error' THEN 1 ELSE 0 END),0) AS failed"

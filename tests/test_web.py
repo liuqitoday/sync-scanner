@@ -269,8 +269,10 @@ os._exit(0)
 
     def test_config_view_exposes_effective_values_and_destination_overrides(self):
         self.raw["general"].update({"bwlimit": "20M", "max_transfer": "2G", "timeout": "30m"})
+        self.raw["change_guard"] = {"enabled": True}
         self.raw["destinations"][0]["bwlimit"] = "2M"
         self.raw["destinations"][0]["timeout"] = "10m"
+        self.raw["destinations"][1].update(missing_policy="delete", confirm_delete=True)
         self.path.write_text(json.dumps(self.raw))
         view = self.dashboard.config_view()
         self.assertEqual(view["effective"]["general"]["bwlimit"], "20M")
@@ -281,6 +283,10 @@ os._exit(0)
         self.assertEqual(view["effective"]["destinations"][0]["overrides"], ["bwlimit", "timeout"])
         self.assertEqual(view["effective"]["destinations"][1]["bwlimit"], "20M")
         self.assertEqual(view["effective"]["destinations"][1]["timeout"], "30m")
+        self.assertEqual(view["effective"]["destinations"][0]["missing_policy"], "keep")
+        self.assertFalse(view["effective"]["destinations"][0]["confirm_delete"])
+        self.assertEqual(view["effective"]["destinations"][1]["missing_policy"], "delete")
+        self.assertTrue(view["effective"]["destinations"][1]["confirm_delete"])
         self.assertIn("timeout", view["settings"]["general"])
 
     def test_config_save_validates_and_backs_up_without_changing_mapping(self):

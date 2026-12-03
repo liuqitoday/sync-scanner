@@ -179,6 +179,20 @@ class DeletionPolicyTests(unittest.TestCase):
         self.assertEqual(repaired["destinations"]["mirror"]["uploaded"], 1)
         self.assertEqual((self.transport.roots["mirror"] / "photos/existing.txt").read_bytes(), b"original")
 
+    def test_status_shows_pending_deletion_before_run(self):
+        self.adopt()
+        (self.local / "existing.txt").unlink()
+        source = self.config["sources"][0]
+        self.service.observe(self.destinations)
+        self.db.persist_observation([source])
+        status = self.status()
+        self.assertEqual((status["mirror"]["deletable"], status["mirror"]["deleted"], status["mirror"]["missing"]), (1, 0, 1))
+        self.assertEqual(status["archive"]["deletable"], 0)
+        result = self.run_upload()
+        self.assertEqual(result["exit_code"], 0, result)
+        status = self.status()
+        self.assertEqual((status["mirror"]["deletable"], status["mirror"]["deleted"], status["mirror"]["missing"]), (0, 1, 0))
+
     def test_blacklisted_path_is_not_deleted(self):
         self.adopt()
         (self.local / "existing.txt").unlink()

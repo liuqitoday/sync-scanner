@@ -44,6 +44,7 @@ function renderMetrics(data) {
   const reports = data.ledger?.destinations || {};
   const reportValues = destinations.map(dest => reports[dest.name]).filter(Boolean);
   const pending = reportValues.reduce((total, report) => total + Number(report.pending || 0), 0);
+  const deletable = reportValues.reduce((total, report) => total + Number(report.deletable || 0), 0);
   const waiting = reportValues.reduce((total, report) => total + Number(report.retry_waiting || 0), 0);
   const stopped = reportValues.reduce((total, report) => total + Number(report.retry_stopped || 0), 0);
   const guardLatched = !!data.ledger?.change_guard?.latched;
@@ -52,7 +53,7 @@ function renderMetrics(data) {
   $('metric-destinations').textContent = `${destinations.length} 个`;
   $('metric-destinations-note').textContent = data.ledger ? `${ready} 个已就绪` : "等待首次账本统计";
   $('metric-pending').textContent = data.ledger ? count(pending) : "—";
-  $('metric-pending-note').textContent = data.ledger ? `已备份 ${count(reportValues.reduce((total, report) => total + Number(report.ok || 0), 0))} 个` : "包含等待重试";
+  $('metric-pending-note').textContent = data.ledger ? `已备份 ${count(reportValues.reduce((total, report) => total + Number(report.ok || 0), 0))} 个${deletable ? ` · 待删远端 ${count(deletable)} 个` : ""}` : "包含等待重试";
   $('metric-retry').textContent = data.ledger ? count(waiting + stopped) : "—";
   $('metric-retry-note').textContent = data.ledger ? `等待 ${count(waiting)} · 停止 ${count(stopped)}` : "等待或停止重试";
   $('metric-last-run').textContent = last ? runStatus(last)[0] : "—";
@@ -104,7 +105,7 @@ function renderDestinations(data) {
     const status = node("td"); status.append(tag(text, cls));
     if (report?.retry_destination?.reason) status.append(node("div", reasonText(report.retry_destination.reason), "path"));
     if (report?.next_retry_at) status.append(node("div", `可重试于 ${date(report.next_retry_at)}`, "path"));
-    const values = [["已备份", "ok"], ["待传", "pending"], ["已删除", "deleted"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"]].map(([label, key]) => {
+    const values = [["已备份", "ok"], ["待传", "pending"], ["待删远端", "deletable"], ["已删除", "deleted"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"]].map(([label, key]) => {
       const cell = node("td", count(report?.[key])); cell.dataset.label = label; return cell;
     });
     row.append(identity, status, ...values);
@@ -273,7 +274,19 @@ async function loadConfig() {
       return item;
     }) : [node("span", "当前没有黑名单文件", "source-filter-empty")]));
     $('mapping-section').hidden = false;
-    $('mappings').replaceChildren(...config.destinations.map(dest => {const item = node("div", null, "mapping"); item.append(node("strong", `${dest.name}（${dest.remote}）`)); for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line")); const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"], ["timeout", "独立 HTTP 超时"], ["contimeout", "独立连接超时"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`); if (limits.length) item.append(node("div", limits.join("；"), "mapping-line")); return item;}));
+    $('mappings').replaceChildren(...config.destinations.map(dest => {
+      const item = node("div", null, "mapping");
+      item.append(node("strong", `${dest.name}（${dest.remote}）`));
+      for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line"));
+      const mirrored = dest.missing_policy === "delete";
+      const policyLine = node("div", null, "mapping-line");
+      policyLine.append(tag(mirrored ? "镜像删除" : "保留远端", mirrored ? "blue" : "ok"),
+        node("span", mirrored ? ` 本地删除时删除远端（confirm_delete=${dest.confirm_delete ? "true" : "false"}）` : " 本地删除时保留远端副本"));
+      item.append(policyLine);
+      const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"], ["timeout", "独立 HTTP 超时"], ["contimeout", "独立连接超时"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`);
+      if (limits.length) item.append(node("div", limits.join("；"), "mapping-line"));
+      return item;
+    }));
     renderEffectiveConfig(config);
     updateSaveState();
   } catch (error) {notice(error.message); $('settings-loading').textContent = "配置读取失败，请点击重新载入或刷新页面。";}
@@ -295,6 +308,10 @@ function renderEffectiveConfig(config) {
     head.append(node("strong", dest.name));
     head.append(dest.overrides?.length ? tag("有目的地覆盖", "wait") : tag("继承全局", "ok"));
     card.append(head);
+    const policyRow = node("div", null, "effective-row");
+    policyRow.append(node("span", "删除策略"), node("code",
+      dest.missing_policy === "delete" ? `镜像删除（confirm_delete=${dest.confirm_delete ? "是" : "否"}）` : "保留远端（keep）"));
+    card.append(policyRow);
     for (const [key, label] of effectiveLabels) {
       const row = node("div", null, "effective-row");
       row.append(node("span", label), node("code", dest[key] ?? "—"));

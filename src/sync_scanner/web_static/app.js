@@ -194,12 +194,12 @@ function appendSourceSummary(container, sources) {
   }
   container.append(list);
 }
-async function openRun(id) {
+async function openRun(id, eventPage = 1) {
   state.dialogReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $('run-dialog').setAttribute("aria-busy", "true");
   $('run-dialog').showModal(); $('run-detail').replaceChildren(node("p", "正在读取…", "muted"));
   try {
-    const detail = await api(`/api/runs/${encodeURIComponent(id)}`), s = detail.summary;
+    const detail = await api(`/api/runs/${encodeURIComponent(id)}?event_page=${encodeURIComponent(eventPage)}`), s = detail.summary;
     $('detail-title').textContent = `${commandNames[s.command] || detail.activity.command || "任务"} · ${date(s.started_at || detail.activity.started_at)}`;
     const body = $('run-detail'); body.replaceChildren();
     const results = node("div", null, "detail-grid");
@@ -258,14 +258,30 @@ async function openRun(id) {
       body.append(guard);
     }
     for (const message of [s.error, ...(s.warnings || []), ...(s.change_guard?.reasons || [])].filter(Boolean)) body.append(node("p", message, "notice"));
-    body.append(node("h3", "文件事件"));
-    if (!detail.events.length) body.append(node("p", "没有可显示的文件事件。任务可能没有待传文件，或尚未进入上传阶段。", "empty"));
+    const eventsSection = node("section", null, "run-section run-events");
+    eventsSection.append(node("h3", "文件事件"));
+    const eventTotal = Number(detail.event_total || 0), eventPageNumber = Number(detail.event_page || 1), eventPages = Number(detail.event_pages || 1);
+    const eventNote = `共 ${count(eventTotal)} 条 · 第 ${eventPageNumber} / ${eventPages} 页（最新在前）${detail.event_truncated ? " · 早期事件已截断" : ""}`;
+    eventsSection.append(node("p", eventNote, "small muted"));
+    if (eventPages > 1) {
+      const pager = node("div", null, "event-pager");
+      const newer = node("button", "较新");
+      newer.type = "button"; newer.disabled = !detail.event_has_newer;
+      newer.addEventListener("click", () => openRun(id, eventPageNumber - 1));
+      const older = node("button", "更早");
+      older.type = "button"; older.disabled = !detail.event_has_older;
+      older.addEventListener("click", () => openRun(id, eventPageNumber + 1));
+      pager.append(newer, older); eventsSection.append(pager);
+    }
+    if (!detail.events.length) eventsSection.append(node("p", "没有可显示的文件事件。任务可能没有待传文件，或尚未进入上传阶段。", "empty"));
     for (const event of detail.events) {
       const item = node("div", null, "event");
       item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("span", ` ${event.path}`), node("small", date(event.time)));
-      body.append(item);
+      eventsSection.append(item);
     }
-    body.append(node("p", detail.note, "small muted"));
+    eventsSection.append(node("p", detail.note, "small muted"));
+    body.append(eventsSection);
+    if (eventPage > 1) requestAnimationFrame(() => eventsSection.scrollIntoView({block: "start"}));
   } catch (error) {$('run-detail').replaceChildren(node("p", error.message, "error"));}
   finally {$('run-dialog').setAttribute("aria-busy", "false"); if ($('run-dialog').open) $('close-dialog').focus({preventScroll: true});}
 }

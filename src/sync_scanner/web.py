@@ -12,7 +12,7 @@ import socket
 import sqlite3
 import stat
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .errors import LockBusy, ScannerError
 from .web_data import Dashboard, WebError, check_web_path, read_file
@@ -177,7 +177,9 @@ class Handler(BaseHTTPRequestHandler):
     def handle_route(self, post=False):
         try:
             origin = self.origin()
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            query = parse_qs(parsed.query)
             if not post and path in ASSETS:
                 name, content_type = ASSETS[path]
                 self.respond(200, (STATIC / name).read_bytes(), content_type)
@@ -213,7 +215,15 @@ class Handler(BaseHTTPRequestHandler):
             elif post and path == "/api/config":
                 self.respond(200, self.server.dashboard.save_config(self.body()))
             elif not post and path.startswith("/api/runs/"):
-                self.respond(200, self.server.dashboard.run_detail(path[len("/api/runs/"):]))
+                raw_page = query.get("event_page", ["1"])[0]
+                try:
+                    event_page = int(raw_page)
+                except (TypeError, ValueError):
+                    raise WebError("事件页码必须是正整数")
+                if event_page < 1:
+                    raise WebError("事件页码必须是正整数")
+                self.respond(200, self.server.dashboard.run_detail(
+                    path[len("/api/runs/"):], event_page=event_page))
             else:
                 raise WebError("页面或接口不存在", 404)
         except WebError as exc:

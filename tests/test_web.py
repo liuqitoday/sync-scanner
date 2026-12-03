@@ -223,7 +223,9 @@ os._exit(0)
                   '{"stats":{"speed":NaN}}', '{"stats":' + '[' * 2000 + '0' + ']' * 2000 + '}', '{"partial":']
         Path(artifact.path("000001.rclone.jsonl")).write_text("\n".join(lines))
         detail = self.dashboard.run_detail(artifact.run_dir.name)
-        self.assertEqual(len(detail["events"]), 80)
+        self.assertEqual(len(detail["events"]), 50)
+        self.assertEqual(detail["event_total"], 4046)
+        self.assertEqual((detail["event_page"], detail["event_pages"]), (1, 81))
         self.assertEqual(detail["events"][-1]["message"], "HTTP 429")
         self.assertNotIn("secret-body", json.dumps(detail))
         self.assertNotIn("provider.invalid", json.dumps(detail))
@@ -264,6 +266,25 @@ os._exit(0)
         self.assertEqual(destination["retry_files"][0]["state"], "waiting")
         self.assertEqual({event["message"] for event in detail["events"]}, {"文件传输成功", "已删除远端副本"})
         self.assertEqual(len(detail["events"]), 2)
+        self.assertEqual((detail["event_total"], detail["event_page"], detail["event_pages"]), (2, 1, 1))
+
+    def test_run_detail_events_are_paginated_newest_first(self):
+        artifact = self.artifact()
+        lines = [json.dumps({"level": "info", "msg": "Copied (new)", "object": "%03d.jpg" % i}) for i in range(120)]
+        Path(artifact.path("000001.rclone.jsonl")).write_text("\n".join(lines) + "\n")
+        first = self.dashboard.run_detail(artifact.run_dir.name, event_page=1)
+        second = self.dashboard.run_detail(artifact.run_dir.name, event_page=2)
+        third = self.dashboard.run_detail(artifact.run_dir.name, event_page=3)
+        self.assertEqual((first["event_total"], first["event_page"], first["event_pages"]), (120, 1, 3))
+        self.assertEqual([event["path"] for event in first["events"]], ["%03d.jpg" % i for i in range(70, 120)])
+        self.assertEqual([event["path"] for event in second["events"]], ["%03d.jpg" % i for i in range(20, 70)])
+        self.assertEqual([event["path"] for event in third["events"]], ["%03d.jpg" % i for i in range(0, 20)])
+        self.assertFalse(first["event_has_newer"])
+        self.assertTrue(first["event_has_older"])
+        self.assertTrue(second["event_has_newer"])
+        self.assertTrue(second["event_has_older"])
+        self.assertFalse(third["event_has_older"])
+        self.assertEqual(self.dashboard.run_detail(artifact.run_dir.name, event_page=99)["event_page"], 3)
 
     def test_history_is_limited_and_corrupt_summaries_do_not_break_page(self):
         for _ in range(52):
@@ -482,6 +503,13 @@ class HTTPTests(WebFixture, unittest.TestCase):
         result = self.request("/api/status")
         self.assertEqual(result[0], 200)
         self.assertEqual(len(json.loads(result[2])["destinations"]), 3)
+        artifact = self.artifact()
+        Path(artifact.path("000001.rclone.jsonl")).write_text(
+            json.dumps({"level": "info", "msg": "Copied (new)", "object": "a"}) + "\n")
+        status, _, body = self.request("/api/runs/%s?event_page=1" % artifact.run_dir.name)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["event_page"], 1)
+        self.assertEqual(self.request("/api/runs/%s?event_page=0" % artifact.run_dir.name)[0], 400)
         self.assertEqual(self.request("/api/logout", {})[0], 200)
         self.assertEqual(self.request("/api/status")[0], 401)
 

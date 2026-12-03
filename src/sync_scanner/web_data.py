@@ -29,6 +29,13 @@ EDITABLE = {
 }
 
 
+EVENT_PAGE_SIZE = 50
+EVENT_LOG_MAX_BYTES = 4 * 1024 * 1024
+EVENT_LOG_TAIL_BYTES = 256 * 1024
+EVENT_TOTAL_LOG_BYTES = 32 * 1024 * 1024
+EVENT_TOTAL_LIMIT = 50000
+
+
 class WebError(Exception):
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -238,6 +245,55 @@ def detail_summary(value):
     return result
 
 
+def _event_logs(path):
+    items = []
+    try:
+        for item in path.iterdir():
+            if not item.is_file():
+                continue
+            if not (RCLONE_LOG_RE.fullmatch(item.name)
+                    or (item.name.startswith("delete-") and item.name.endswith(".rclone.jsonl"))):
+                continue
+            try:
+                metadata = item.stat()
+            except OSError:
+                continue
+            items.append((metadata.st_mtime_ns, item.name, metadata.st_size))
+    except OSError:
+        return []
+    return sorted(items)
+
+
+def _parse_event_log(content):
+    events, latest_stats = [], None
+    for line in content.decode("utf-8", errors="replace").splitlines():
+        try:
+            record = json.loads(line, parse_constant=lambda value: (_ for _ in ()).throw(ValueError()))
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        if isinstance(record.get("stats"), dict):
+            stats = record["stats"]
+            latest_stats = {key: stats[key] for key in ("bytes", "speed", "transfers", "totalTransfers", "totalBytes", "elapsedTime", "errors", "eta")
+                            if isinstance(stats.get(key), (int, float)) and math.isfinite(stats[key])}
+            latest_stats["time"] = record.get("time")
+            active = stats.get("transferring", [])
+            if isinstance(active, list):
+                latest_stats["files"] = [{key: f[key] for key in ("name", "size", "bytes", "percentage", "speed") if key in f}
+                                         for f in active[:3] if isinstance(f, dict)]
+        elif record.get("level") in ("error", "fatal"):
+            events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
+                           "message": classify_error(record.get("msg", ""))["reason"], "kind": "error"})
+        elif str(record.get("msg", "")).startswith(("Copied", "Moved")):
+            events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
+                           "message": "文件传输成功", "kind": "ok"})
+        elif record.get("msg") == "Deleted":
+            events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
+                           "message": "已删除远端副本", "kind": "ok"})
+    return events, latest_stats
+
+
 class Dashboard:
     def __init__(self, config_path, readonly=False):
         self.config_path = Path(os.path.abspath(os.path.expanduser(str(config_path))))
@@ -250,6 +306,7 @@ class Dashboard:
         self.stats_note = ""
         self.history_at = float("-inf")
         self.history_cache = []
+        self.event_cache = {}
         self.last_busy = None
 
     def busy(self):
@@ -368,57 +425,70 @@ class Dashboard:
         self.history_cache, self.history_at = result, time.monotonic()
         return result
 
-    def run_detail(self, name):
+    def _event_index(self, path):
+        entries = _event_logs(path)
+        signature = tuple((name, mtime, size) for mtime, name, size in entries)
+        cached = self.event_cache.get(path.name)
+        if cached and cached[0] == signature:
+            return cached[1:]
+        segments, events, latest_stats = [], [], None
+        truncated, consumed = False, 0
+        # Read the newest logs first so a pathological run cannot make the
+        # oldest history crowd out recent events. Each file is capped; when a
+        # file is larger than the cap only its tail is parsed.
+        for _, name, size in reversed(entries):
+            if consumed >= EVENT_TOTAL_LOG_BYTES:
+                truncated = True
+                break
+            limit = min(EVENT_LOG_MAX_BYTES, EVENT_TOTAL_LOG_BYTES - consumed)
+            try:
+                if size > limit:
+                    content = read_file(path / name, min(EVENT_LOG_TAIL_BYTES, limit), tail=True)
+                    truncated = True
+                else:
+                    content = read_file(path / name, limit)
+            except (OSError, WebError):
+                content = b""
+                truncated = True
+            consumed += len(content)
+            segment, stats = _parse_event_log(content)
+            if stats is not None and latest_stats is None:
+                latest_stats = stats
+            if segment:
+                segments.append(segment)
+        for segment in reversed(segments):
+            events.extend(segment)
+        if len(events) > EVENT_TOTAL_LIMIT:
+            events = events[-EVENT_TOTAL_LIMIT:]
+            truncated = True
+        value = (events, latest_stats, len(entries), truncated)
+        self.event_cache[path.name] = (signature,) + value
+        while len(self.event_cache) > 3:
+            self.event_cache.pop(next(iter(self.event_cache)))
+        return value
+
+    def run_detail(self, name, event_page=1):
         path = self.run_directory(name)
         summary = detail_summary(read_json(path / "summary.json"))
         activity = read_json(path / "activity.json")
-        log_names = []
+        events, latest_stats, log_count, truncated = self._event_index(path)
         try:
-            for item in path.iterdir():
-                if not item.is_file():
-                    continue
-                if (RCLONE_LOG_RE.fullmatch(item.name)
-                        or (item.name.startswith("delete-") and item.name.endswith(".rclone.jsonl"))):
-                    log_names.append((item.stat().st_mtime_ns, item.name))
-        except OSError:
-            log_names = []
-        # Read only a bounded tail of the most recent batch logs. A long run
-        # may have hundreds of batches; the dialog must stay cheap to open.
-        log_names = sorted(log_names)[-12:]
-        events, latest_stats = [], None
-        for _, log_name in log_names:
-            try:
-                content = read_file(path / log_name, 64 * 1024, tail=True)
-            except (OSError, WebError):
-                content = b""
-            for line in content.decode("utf-8", errors="replace").splitlines():
-                try:
-                    record = json.loads(line, parse_constant=lambda value: (_ for _ in ()).throw(ValueError()))
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                if isinstance(record.get("stats"), dict):
-                    stats = record["stats"]
-                    latest_stats = {key: stats[key] for key in ("bytes", "speed", "transfers", "totalTransfers", "totalBytes", "elapsedTime", "errors", "eta")
-                                    if isinstance(stats.get(key), (int, float)) and math.isfinite(stats[key])}
-                    latest_stats["time"] = record.get("time")
-                    active = stats.get("transferring", [])
-                    if isinstance(active, list):
-                        latest_stats["files"] = [{key: f[key] for key in ("name", "size", "bytes", "percentage", "speed") if key in f}
-                                                 for f in active[:3] if isinstance(f, dict)]
-                elif record.get("level") in ("error", "fatal"):
-                    events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
-                                   "message": classify_error(record.get("msg", ""))["reason"], "kind": "error"})
-                elif str(record.get("msg", "")).startswith(("Copied", "Moved")):
-                    events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
-                                   "message": "文件传输成功", "kind": "ok"})
-                elif record.get("msg") == "Deleted":
-                    events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
-                                   "message": "已删除远端副本", "kind": "ok"})
+            page = int(event_page)
+        except (TypeError, ValueError):
+            page = 1
+        total = len(events)
+        pages = max(1, (total + EVENT_PAGE_SIZE - 1) // EVENT_PAGE_SIZE)
+        page = min(max(1, page), pages)
+        # Page 1 is the newest page; within a page events stay chronological.
+        end = total - (page - 1) * EVENT_PAGE_SIZE
+        start = max(0, end - EVENT_PAGE_SIZE)
+        page_events = events[start:end] if total else []
         return {"id": name, "summary": summary, "activity": activity, "stats": latest_stats,
-                "events": events[-80:], "log_files": len(log_names),
-                "note": "汇总最近最多 12 个批次日志末尾 64 KiB，最多 80 条事件；流量是 rclone 计数。"}
+                "events": page_events, "event_total": total, "event_page": page,
+                "event_pages": pages, "event_page_size": EVENT_PAGE_SIZE,
+                "event_has_newer": page > 1, "event_has_older": page < pages,
+                "event_truncated": truncated, "log_files": log_count,
+                "note": "文件事件按批次日志汇总，最新在前；每页 %d 条。" % EVENT_PAGE_SIZE}
 
     def snapshot(self):
         config_view = self.config_view()

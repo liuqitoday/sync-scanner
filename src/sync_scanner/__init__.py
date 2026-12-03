@@ -1,3 +1,3 @@
 """Incremental, manifest-driven uploads using rclone."""
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"

@@ -3,7 +3,6 @@
 import ast
 import importlib.util
 import pathlib
-import re
 import sys
 import sysconfig
 import unittest
@@ -11,9 +10,9 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "src" / "sync_scanner"
 
-# This matrix is the executable version of docs/architecture/README.md.
-# Add a module and its allowed first-party dependencies here in the same change
-# as the new module; the exact match prevents accidental reverse imports.
+# This matrix is the executable dependency contract. Add a module and its
+# allowed first-party dependencies here in the same change as the new module;
+# the exact match prevents accidental reverse imports.
 EXPECTED = {
     "__init__": [],
     "__main__": ["cli"],
@@ -73,12 +72,6 @@ class ArchitectureTests(unittest.TestCase):
     def test_dependency_matrix_matches_architecture_map(self):
         actual = {path.stem: sorted(_imports(path)[0]) for path in ROOT.glob("*.py")}
         self.assertEqual(actual, {name: sorted(deps) for name, deps in EXPECTED.items()})
-
-    def test_architecture_map_lists_every_module(self):
-        text = (ROOT.parent.parent / "docs/architecture/README.md").read_text(encoding="utf-8")
-        documented = set(re.findall(r"\| `([a-z_]+\.py)` \|", text))
-        actual = {path.name for path in ROOT.glob("*.py")} - {"__init__.py", "__main__.py"}
-        self.assertEqual(sorted(actual - documented), [])
 
     def test_import_graph_is_acyclic(self):
         graph = {path.stem: _imports(path)[0] for path in ROOT.glob("*.py")}

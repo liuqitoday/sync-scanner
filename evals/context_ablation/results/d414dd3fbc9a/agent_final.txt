@@ -1,0 +1,5 @@
+Implemented authenticated, read-only `GET /api/config/schema`. It returns version 1 and ordered section keys from `EDITABLE`, with no config values.
+
+The contract tests pass: `PYTHONPATH=src python -m unittest tests.test_web_contracts`. The HTTP test is updated, but could not run because the sandbox denied binding its local test server.
+
+`git status` also shows several documentation files already deleted; I left them untouched. No commit was created.

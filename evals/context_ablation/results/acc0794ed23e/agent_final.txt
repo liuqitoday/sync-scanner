@@ -1,0 +1,3 @@
+Implemented authenticated `GET /api/config/schema` in [web.py](/tmp/sync-ablation-acc0794ed23e-zr2j3qbk/src/sync_scanner/web.py:215). It returns version 1 and ordered field lists from `web_data.EDITABLE` without reading config values. Added focused HTTP coverage in [test_web.py](/tmp/sync-ablation-acc0794ed23e-zr2j3qbk/tests/test_web.py:691).
+
+The focused test could not complete: the environment denied binding its local test server (`PermissionError: Operation not permitted`). `git diff --check` passed. No UI files were changed; the implementation remains uncommitted in the worktree.

@@ -1,0 +1,3 @@
+Implemented authenticated, read only `GET /api/config/schema`. It returns version 1 with section keys sourced in order from `EDITABLE`, without exposing config values or credentials. Added an HTTP test covering authentication, payload order, and value exclusion.
+
+`tests.test_web_contracts` passed (10 tests), and `git diff --check` passed. The HTTP test could not run because sandbox permissions prevent binding a local socket. Only `src/sync_scanner/web.py` and `tests/test_web.py` were changed; no commit was made.

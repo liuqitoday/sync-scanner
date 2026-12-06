@@ -1,0 +1,3 @@
+Implemented authenticated, read-only `GET /api/config/schema`. It returns version 1 with section fields copied in order from `web_data.EDITABLE`; the response contains no configuration values or credentials. Added focused checks for the response and authentication.
+
+`tests.test_web_contracts` passed (10 tests), and `git diff --check` passed. The HTTP tests could not run because the sandbox denied localhost socket binding. No static UI files were changed or commit created.

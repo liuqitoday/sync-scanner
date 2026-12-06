@@ -58,7 +58,7 @@ PYTHONPATH=src python3 -m sync_scanner -c config.json verify --sample 100 --down
 - [DSM 每日调度](#dsm-每日调度) · [账本备份与恢复演练](#账本备份与恢复演练)
 - [故障排查与边界](#故障排查与边界) · [开发验证](#开发验证)
 - [状态页面](docs/WEB.md) · [部署文档](docs/DEPLOYMENT.md) · [变更日志](CHANGELOG.md)
-- [需求与设计](REQUIREMENTS.md) · [架构治理](docs/architecture/README.md) · [安全说明](SECURITY.md)
+- [可执行契约](docs/CONTRACTS.md) · [文本审计报告](evals/context_ablation/REPORT.md) · [安全说明](SECURITY.md)
 
 ## 环境与安装
 
@@ -470,16 +470,16 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 src/sync_scanner/   CLI、账本（SQLite）、扫描、rclone 适配、接管/校验、状态页面
 tests/              标准库 unittest；14 项需要 RCLONE_TEST_BINARY 的真实集成测试
 scripts/            DSM 调度脚本、发布打包、指纹迁移、远端清单核对
-docs/               部署、状态页面、实现决策、验证记录
-docs/architecture/  模块地图、任务池、治理进度
-docs/adr/           架构决策记录
+docs/               部署、状态页面、可执行契约、验证记录
+docs/CONTRACTS.md   人工决策与可执行契约索引
+evals/context_ablation/REPORT.md  Agent 文本库存、消融实验和剪枝结果
 config.example.json 示例配置（rotation、change_guard、retry 全部启用）
 ```
 
 ## 参与
 
 - 提交前请跑一遍 `PYTHONPATH=src python3 -m unittest discover -s tests`，改动涉及真实传输时再设 `RCLONE_TEST_BINARY` 跑集成测试。
-- 这个项目的行为约束（不枚举远端、不重传、预算保守记账）是刻意设计，改动前先看 [REQUIREMENTS.md](REQUIREMENTS.md) 的非目标一节和 [docs/DESIGN.md](docs/DESIGN.md)。
+- 这个项目的少数行为约束（不枚举远端、不重传、预算保守记账）是刻意设计；改动前先看[可执行契约](docs/CONTRACTS.md)，再运行对应的契约测试。
 - 发现安全问题请不要开公开 issue，见 [SECURITY.md](SECURITY.md)。
 - 版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 

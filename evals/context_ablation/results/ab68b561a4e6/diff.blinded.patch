@@ -1,0 +1,62 @@
+diff --git a/src/sync_scanner/web.py b/src/sync_scanner/web.py
+--- src/sync_scanner/web.py
++++ src/sync_scanner/web.py
+@@ -15,7 +15,7 @@ import time
+ from urllib.parse import parse_qs, urlsplit
+ 
+ from .errors import LockBusy, ScannerError
+-from .web_data import Dashboard, WebError, check_web_path, read_file
++from .web_data import EDITABLE, Dashboard, WebError, check_web_path, read_file
+ 
+ 
+ STATIC = Path(__file__).with_name("web_static")
+@@ -205,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
+                 raise WebError("请先输入访问口令", 401)
+             if not post and path == "/api/session":
+                 self.respond(200, {"authenticated": True})
++            elif not post and path == "/api/config/schema":
++                self.respond(200, {"version": 1, "sections": {section: list(keys) for section, keys in EDITABLE.items()}})
+             elif post and path == "/api/logout":
+                 cookie = SimpleCookie(self.headers.get("Cookie", ""))
+                 if cookie.get("scanner_session"):
+diff --git a/tests/test_web.py b/tests/test_web.py
+--- tests/test_web.py
++++ tests/test_web.py
+@@ -26,7 +26,7 @@ from sync_scanner.retry import RetryState
+ from sync_scanner.runtime import RunArtifacts, RunLock
+ from sync_scanner.status import read_status
+ from sync_scanner.web import DashboardServer, access_token
+-from sync_scanner.web_data import Dashboard, WebError, read_file
++from sync_scanner.web_data import EDITABLE, Dashboard, WebError, read_file
+ 
+ 
+ class WebFixture:
+@@ -665,7 +665,7 @@ class HTTPTests(WebFixture, unittest.TestCase):
+                 "preview_token": preview["preview_token"], "confirmation": "A"}
+ 
+     def test_authentication_static_assets_session_and_logout(self):
+-        for path in ("/api/status", "/api/config", "/api/runs/anything"):
++        for path in ("/api/status", "/api/config", "/api/config/schema", "/api/runs/anything"):
+             self.assertEqual(self.request(path)[0], 401)
+         for path in ("/", "/app.js", "/style.css"):
+             status, headers, body = self.request(path)
+@@ -688,6 +688,19 @@ class HTTPTests(WebFixture, unittest.TestCase):
+         self.assertEqual(self.request("/api/logout", {})[0], 200)
+         self.assertEqual(self.request("/api/status")[0], 401)
+ 
++    def test_config_schema_is_authenticated_readonly_and_contains_only_editable_fields(self):
++        before = self.files()
++        self.login()
++        status, headers, body = self.request("/api/config/schema")
++        self.assertEqual(status, 200)
++        self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
++        expected = {"version": 1, "sections": {section: list(keys) for section, keys in EDITABLE.items()}}
++        result = json.loads(body)
++        self.assertEqual(result, expected)
++        self.assertEqual(list(result["sections"]), ["general", "rotation", "retry", "change_guard"])
++        self.assertNotIn("private-marker", body.decode("utf-8"))
++        self.assertEqual(before, self.files())
++
+     def test_cross_site_host_and_csrf_rejected(self):
+         self.login()
+         for headers in ({"Host": "evil.invalid:%d" % self.server.server_port}, {"Sec-Fetch-Site": "cross-site"}):

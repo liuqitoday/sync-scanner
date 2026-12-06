@@ -1,0 +1,72 @@
+diff --git a/src/sync_scanner/web.py b/src/sync_scanner/web.py
+--- src/sync_scanner/web.py
++++ src/sync_scanner/web.py
+@@ -15,7 +15,7 @@ import time
+ from urllib.parse import parse_qs, urlsplit
+ 
+ from .errors import LockBusy, ScannerError
+-from .web_data import Dashboard, WebError, check_web_path, read_file
++from .web_data import EDITABLE, Dashboard, WebError, check_web_path, read_file
+ 
+ 
+ STATIC = Path(__file__).with_name("web_static")
+@@ -205,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
+                 raise WebError("请先输入访问口令", 401)
+             if not post and path == "/api/session":
+                 self.respond(200, {"authenticated": True})
++            elif not post and path == "/api/config/schema":
++                self.respond(200, {"version": 1, "sections": {section: list(keys) for section, keys in EDITABLE.items()}})
+             elif post and path == "/api/logout":
+                 cookie = SimpleCookie(self.headers.get("Cookie", ""))
+                 if cookie.get("scanner_session"):
+diff --git a/tests/test_web.py b/tests/test_web.py
+--- tests/test_web.py
++++ tests/test_web.py
+@@ -26,7 +26,7 @@ from sync_scanner.retry import RetryState
+ from sync_scanner.runtime import RunArtifacts, RunLock
+ from sync_scanner.status import read_status
+ from sync_scanner.web import DashboardServer, access_token
+-from sync_scanner.web_data import Dashboard, WebError, read_file
++from sync_scanner.web_data import EDITABLE, Dashboard, WebError, read_file
+ 
+ 
+ class WebFixture:
+@@ -665,7 +665,7 @@ class HTTPTests(WebFixture, unittest.TestCase):
+                 "preview_token": preview["preview_token"], "confirmation": "A"}
+ 
+     def test_authentication_static_assets_session_and_logout(self):
+-        for path in ("/api/status", "/api/config", "/api/runs/anything"):
++        for path in ("/api/status", "/api/config", "/api/config/schema", "/api/runs/anything"):
+             self.assertEqual(self.request(path)[0], 401)
+         for path in ("/", "/app.js", "/style.css"):
+             status, headers, body = self.request(path)
+@@ -675,6 +675,12 @@ class HTTPTests(WebFixture, unittest.TestCase):
+             self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+             self.assertNotIn(b"private-marker", body)
+         self.login()
++        schema_status, _, schema_body = self.request("/api/config/schema")
++        schema = json.loads(schema_body)
++        self.assertEqual(schema_status, 200)
++        self.assertEqual(schema, {"version": 1, "sections": {section: list(keys) for section, keys in EDITABLE.items()}})
++        self.assertNotIn("private-marker", schema_body.decode())
++        self.assertNotIn("config", schema_body.decode())
+         result = self.request("/api/status")
+         self.assertEqual(result[0], 200)
+         self.assertEqual(len(json.loads(result[2])["destinations"]), 3)
+diff --git a/tests/test_web_contracts.py b/tests/test_web_contracts.py
+--- tests/test_web_contracts.py
++++ tests/test_web_contracts.py
+@@ -20,6 +20,13 @@ def _read(name):
+ 
+ 
+ class WebContractTests(unittest.TestCase):
++    def test_config_schema_endpoint_is_read_only_and_uses_editable_order(self):
++        web = (ROOT / "src/sync_scanner/web.py").read_text(encoding="utf-8")
++        self.assertIn('path == "/api/config/schema"', web)
++        self.assertIn('{"version": 1, "sections": {section: list(keys) for section, keys in EDITABLE.items()}}', web)
++        self.assertIn("from .web_data import EDITABLE, Dashboard", web)
++        self.assertLess(web.index("if not self.authorized():"), web.index('path == "/api/config/schema"'))
++
+     def test_design_system_has_one_token_layer(self):
+         css = _read("style.css")
+         self.assertEqual(css.count(":root {"), 1)

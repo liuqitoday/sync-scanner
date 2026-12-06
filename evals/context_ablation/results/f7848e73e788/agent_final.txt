@@ -1,0 +1,3 @@
+Implemented authenticated, read-only `GET /api/config/schema`. It returns version 1 and section keys copied from `EDITABLE`, with no config values. Added a focused HTTP contract test.
+
+`git diff --check` passed, and the web contract tests passed. The HTTP test could not run because the sandbox denied binding a local socket (`PermissionError`). No static UI files were changed; changes remain uncommitted in the worktree.

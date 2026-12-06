@@ -1,0 +1,3 @@
+Implemented authenticated `GET /api/config/schema`. It returns version `1` and ordered field arrays derived from `web_data.EDITABLE`; it does not read or return config values. Added tests for authentication, response shape and order, credential absence, and unchanged files.
+
+`tests.test_web_contracts` passed (10 tests), and `git diff --check` passed. The HTTP tests could not run in this environment because binding the test server socket was denied (`PermissionError: Operation not permitted`). No static UI files were changed.

@@ -227,4 +227,4 @@ PYTHONPATH=src RCLONE_TEST_BINARY=/path/to/rclone \
 - 真实限速、失败重试、冷缓存扫描、运行时长及运营商流量表现。
 - 观察稳定后再由用户决定 Cloud Sync 的保留与停用方式。
 
-严格 exactly-once 无法跨 WebDAV 与 SQLite 事务实现；远端完成而本地尚无成功证据的极短窗口仍可能保守重传。其余需求解释与限制见 [DESIGN.md](DESIGN.md)。
+严格 exactly-once 无法跨 WebDAV 与 SQLite 事务实现；远端完成而本地尚无成功证据的极短窗口仍可能保守重传。其余不可测试的产品决策见 [CONTRACTS.md](CONTRACTS.md)。

@@ -1,0 +1,17 @@
+E
+======================================================================
+ERROR: test_web_contracts (unittest.loader._FailedTest.test_web_contracts)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_web_contracts
+Traceback (most recent call last):
+  File "/Users/liuqi/.local/share/mise/installs/python/3.14.10/lib/python3.14/unittest/loader.py", line 141, in loadTestsFromName
+    module = __import__(module_name)
+  File "/private/tmp/sync-ablation-acc0794ed23e-zr2j3qbk/tests/test_web_contracts.py", line 8, in <module>
+    from sync_scanner.config import load_config
+ModuleNotFoundError: No module named 'sync_scanner'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)

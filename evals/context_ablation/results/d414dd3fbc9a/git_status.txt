@@ -1,0 +1,13 @@
+ D REQUIREMENTS.md
+ D docs/DESIGN.md
+ D docs/adr/0001-layered-modules.md
+ D docs/adr/0002-identity-and-diagnostics.md
+ D docs/adr/0003-service-workflows.md
+ D docs/adr/0004-single-css-theme.md
+ D docs/adr/0005-contrast-tokens.md
+ D docs/architecture/PROGRESS.md
+ D docs/architecture/README.md
+ D docs/architecture/TASKS.md
+ M src/sync_scanner/web.py
+ M tests/test_web.py
+ M tests/test_web_contracts.py

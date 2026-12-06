@@ -17,28 +17,51 @@ def _release_module():
 
 
 class ReleaseContractTests(unittest.TestCase):
-    def test_release_allowlist_contains_required_user_files(self):
-        relative = {path.relative_to(ROOT).as_posix() for path in _release_module().release_files(ROOT)}
-        required = {
+    def setUp(self):
+        self.release = _release_module()
+        self.files = self.release.release_files(ROOT)
+        self.relative = {path.relative_to(ROOT).as_posix() for path in self.files}
+
+    def test_release_allowlist_contains_required_operational_files(self):
+        self.assertTrue(self.release.REQUIRED_RELEASE_FILES <= self.relative)
+        self.assertTrue({
             "src/sync_scanner/web_static/index.html",
             "src/sync_scanner/web_static/app.js",
             "src/sync_scanner/web_static/style.css",
             "scripts/reconcile-remote-prefix.py",
             "scripts/migrate-endpoint-fingerprint.py",
-            "docs/architecture/README.md",
-            "docs/adr/0001-layered-modules.md",
             "config.example.json",
-        }
-        self.assertEqual(sorted(required - relative), [])
+        } <= self.relative)
+
+    def test_release_allowlist_does_not_ship_developer_context(self):
+        # Design/architecture records are optional explanatory material. The
+        # archive remains usable without them.
+        self.assertNotIn("REQUIREMENTS.md", self.relative)
+        self.assertNotIn("docs/CONTRACTS.md", self.relative)
+        self.assertNotIn("docs/architecture/README.md", self.relative)
+        self.assertNotIn("docs/adr/0001-layered-modules.md", self.relative)
 
     def test_release_allowlist_excludes_private_and_runtime_state(self):
-        paths = _release_module().release_files(ROOT)
-        for path in paths:
+        errors = self.release.validate_release_files(ROOT, self.files)
+        self.assertEqual(errors, [])
+        for path in self.files:
             relative = path.relative_to(ROOT).as_posix()
             self.assertFalse(relative.startswith("private/"), relative)
             self.assertFalse(relative.startswith("analysis/"), relative)
             self.assertNotIn(relative, {"config.json", "rclone.conf", "state.db"})
             self.assertFalse(relative.endswith((".web-token", ".log", ".db", ".db-wal", ".db-shm")), relative)
+
+    def test_validator_rejects_forbidden_runtime_files(self):
+        candidates = self.files + [ROOT / "private" / "deployment-record.md", ROOT / "state.db"]
+        errors = self.release.validate_release_files(ROOT, candidates)
+        self.assertTrue(any("private/analysis" in error for error in errors))
+        self.assertTrue(any("runtime state" in error for error in errors))
+
+    def test_validator_rejects_missing_operational_file(self):
+        candidates = [path for path in self.files
+                      if path.relative_to(ROOT).as_posix() != "docs/WEB.md"]
+        errors = self.release.validate_release_files(ROOT, candidates)
+        self.assertIn("missing required operational file: docs/WEB.md", errors)
 
     def test_package_data_covers_static_assets(self):
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

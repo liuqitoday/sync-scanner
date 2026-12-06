@@ -1,0 +1,58 @@
+{
+  "run_id": "32cb7c75fa87",
+  "condition": "A",
+  "replicate": 2,
+  "baseline": "0b12f03",
+  "cli": [
+    "codex",
+    "exec",
+    "--ignore-user-config",
+    "--ephemeral",
+    "--json",
+    "--model",
+    "gpt-6-luna",
+    "--sandbox",
+    "workspace-write",
+    "-C",
+    "/tmp/sync-ablation-32cb7c75fa87-i3skc_yv",
+    "-o",
+    "/Users/liuqi/Code/liuqi/sync-scanner/evals/context_ablation/results/32cb7c75fa87/agent_final.txt"
+  ],
+  "prompt_sha256": "3dc4162b67baa573ea8690f1241aa75a05adc46ec28b919d204f9617d22e7641",
+  "injected_files": [
+    "AGENTS.md",
+    "eval_context/REQUIREMENTS.md",
+    "eval_context/docs/DESIGN.md",
+    "eval_context/docs/adr/0001-layered-modules.md",
+    "eval_context/docs/adr/0002-identity-and-diagnostics.md",
+    "eval_context/docs/adr/0003-service-workflows.md",
+    "eval_context/docs/adr/0004-single-css-theme.md",
+    "eval_context/docs/adr/0005-contrast-tokens.md",
+    "eval_context/docs/architecture/PROGRESS.md",
+    "eval_context/docs/architecture/README.md",
+    "eval_context/docs/architecture/TASKS.md"
+  ],
+  "returncode": 0,
+  "diff_check_returncode": 0,
+  "focused_test_returncode": 0,
+  "started": 1796541161.325405,
+  "finished": 1796541242.371756,
+  "worktree": "/tmp/sync-ablation-32cb7c75fa87-i3skc_yv",
+  "tool_transcript": "/Users/liuqi/Code/liuqi/sync-scanner/evals/context_ablation/results/32cb7c75fa87/transcript.jsonl",
+  "leak_scan": "pass",
+  "opened_in_command": [
+    "eval_context/REQUIREMENTS.md",
+    "eval_context/docs/DESIGN.md",
+    "eval_context/docs/adr/0001-layered-modules.md",
+    "eval_context/docs/adr/0002-identity-and-diagnostics.md",
+    "eval_context/docs/adr/0003-service-workflows.md",
+    "eval_context/docs/adr/0004-single-css-theme.md",
+    "eval_context/docs/adr/0005-contrast-tokens.md",
+    "eval_context/docs/architecture/PROGRESS.md",
+    "eval_context/docs/architecture/README.md",
+    "eval_context/docs/architecture/TASKS.md"
+  ],
+  "present_but_not_opened": [
+    "AGENTS.md"
+  ]
+}

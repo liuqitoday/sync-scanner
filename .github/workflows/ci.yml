@@ -64,7 +64,7 @@ jobs:
       - name: Contract suites (stdlib only)
         env:
           PYTHONPATH: src
-        run: python -m unittest tests.test_architecture tests.test_web_contracts tests.test_release_contract tests.test_foundations -v
+        run: python -m unittest tests.test_architecture tests.test_web_contracts tests.test_release_contract tests.test_repo_contracts tests.test_foundations -v
 
       - name: Shell syntax
         run: sh -n scripts/*.sh

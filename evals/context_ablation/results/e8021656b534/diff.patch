@@ -1,0 +1,52 @@
+diff --git a/src/sync_scanner/web.py b/src/sync_scanner/web.py
+index 8ca1209..22bd203 100644
+--- a/src/sync_scanner/web.py
++++ b/src/sync_scanner/web.py
+@@ -15,7 +15,7 @@ import time
+ from urllib.parse import parse_qs, urlsplit
+ 
+ from .errors import LockBusy, ScannerError
+-from .web_data import Dashboard, WebError, check_web_path, read_file
++from .web_data import EDITABLE, Dashboard, WebError, check_web_path, read_file
+ 
+ 
+ STATIC = Path(__file__).with_name("web_static")
+@@ -214,6 +214,8 @@ class Handler(BaseHTTPRequestHandler):
+                 self.respond(200, self.server.dashboard.snapshot())
+             elif not post and path == "/api/config":
+                 self.respond(200, self.server.dashboard.config_view())
++            elif not post and path == "/api/config/schema":
++                self.respond(200, {"version": 1, "sections": {section: list(keys) for section, keys in EDITABLE.items()}})
+             elif post and path == "/api/config":
+                 self.respond(200, self.server.dashboard.save_config(self.body()))
+             elif not post and path == "/api/config/deletion-policy":
+diff --git a/tests/test_web.py b/tests/test_web.py
+index 87cd8ff..5c7b77d 100644
+--- a/tests/test_web.py
++++ b/tests/test_web.py
+@@ -26,7 +26,7 @@ from sync_scanner.retry import RetryState
+ from sync_scanner.runtime import RunArtifacts, RunLock
+ from sync_scanner.status import read_status
+ from sync_scanner.web import DashboardServer, access_token
+-from sync_scanner.web_data import Dashboard, WebError, read_file
++from sync_scanner.web_data import EDITABLE, Dashboard, WebError, read_file
+ 
+ 
+ class WebFixture:
+@@ -688,6 +688,16 @@ class HTTPTests(WebFixture, unittest.TestCase):
+         self.assertEqual(self.request("/api/logout", {})[0], 200)
+         self.assertEqual(self.request("/api/status")[0], 401)
+ 
++    def test_config_schema_is_authenticated_ordered_and_contains_no_values(self):
++        self.assertEqual(self.request("/api/config/schema")[0], 401)
++        self.login()
++        status, _, body = self.request("/api/config/schema")
++        expected = {"version": 1, "sections": {section: list(keys) for section, keys in EDITABLE.items()}}
++        self.assertEqual(status, 200)
++        self.assertEqual(json.loads(body), expected)
++        self.assertNotIn(b"private-marker", body)
++        self.assertNotIn(b"http://", body)
++
+     def test_cross_site_host_and_csrf_rejected(self):
+         self.login()
+         for headers in ({"Host": "evil.invalid:%d" % self.server.server_port}, {"Sec-Fetch-Site": "cross-site"}):

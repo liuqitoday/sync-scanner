@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前请先看 [README](https://github.com/liuqitoday/sync-scanner#readme) 的故障排查一节和 [docs/DESIGN.md](https://github.com/liuqitoday/sync-scanner/blob/main/docs/DESIGN.md) 的已知边界。
+        提交前请先看 [README](https://github.com/liuqitoday/sync-scanner#readme) 的故障排查一节和 [可执行契约](https://github.com/liuqitoday/sync-scanner/blob/main/docs/CONTRACTS.md) 的已知边界。
 
         **请删除日志里的真实路径、用户名、主机名和任何凭据。** 账户密码只应存在于 rclone.conf，任何情况下都不要贴。
   - type: input

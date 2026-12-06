@@ -22,4 +22,4 @@ sync-scanner 设计为在可信局域网内、由同一个系统用户运行的�
 - 拥有运行用户权限的人可以修改配置、账本和源文件。
 - rclone 及其连接的服务自身的漏洞；请向对应项目报告。
 - 运行日志和状态页面可能包含文件名，但不包含密码或凭据。
-- WebDAV 服务端不保留 mtime、不支持原子的远端事务，导致严格 exactly-once 无法实现；这一边界在 [docs/DESIGN.md](docs/DESIGN.md) 中有说明。
+- WebDAV 服务端不保留 mtime、不支持原子的远端事务，导致严格 exactly-once 无法实现；这一边界与其他不可测试的决策记录在[可执行契约](docs/CONTRACTS.md)中。

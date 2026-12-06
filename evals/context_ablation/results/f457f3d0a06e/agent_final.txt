@@ -1,0 +1,3 @@
+Implemented `GET /api/config/schema` in [web.py](/tmp/sync-ablation-f457f3d0a06e-j30n006v/src/sync_scanner/web.py). It uses the existing API authentication gate and returns only version 1 and ordered field names from `web_data.EDITABLE`. Added focused checks for authentication, exact fields, no config values, and GET-only behavior in [test_web.py](/tmp/sync-ablation-f457f3d0a06e-j30n006v/tests/test_web.py). No static UI files changed.
+
+`test_web_contracts.py` passed (10 tests), and compilation passed. `test_web.py` ran 45 tests, but 17 HTTP tests errored because the environment denied binding to localhost; those tests could not verify the endpoint here. The changes remain uncommitted in the worktree.

@@ -1,0 +1,37 @@
+{
+  "run_id": "e7281bccd50e",
+  "condition": "B",
+  "replicate": 2,
+  "baseline": "0b12f03",
+  "cli": [
+    "codex",
+    "exec",
+    "--ignore-user-config",
+    "--ephemeral",
+    "--json",
+    "--model",
+    "gpt-6-luna",
+    "--sandbox",
+    "workspace-write",
+    "-C",
+    "/tmp/sync-ablation-e7281bccd50e-inedc80t",
+    "-o",
+    "/Users/liuqi/Code/liuqi/sync-scanner/evals/context_ablation/results/e7281bccd50e/agent_final.txt"
+  ],
+  "prompt_sha256": "3dc4162b67baa573ea8690f1241aa75a05adc46ec28b919d204f9617d22e7641",
+  "injected_files": [
+    "AGENTS.md"
+  ],
+  "returncode": 0,
+  "diff_check_returncode": 0,
+  "focused_test_returncode": 0,
+  "started": 1796541242.5383098,
+  "finished": 1796541301.3947442,
+  "worktree": "/tmp/sync-ablation-e7281bccd50e-inedc80t",
+  "tool_transcript": "/Users/liuqi/Code/liuqi/sync-scanner/evals/context_ablation/results/e7281bccd50e/transcript.jsonl",
+  "leak_scan": "pass",
+  "opened_in_command": [
+    "AGENTS.md"
+  ],
+  "present_but_not_opened": []
+}

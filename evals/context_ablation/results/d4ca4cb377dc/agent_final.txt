@@ -1,0 +1,5 @@
+Implemented `GET /api/config/schema` in [web.py](/private/tmp/sync-ablation-d4ca4cb377dc-z6f7lyhl/src/sync_scanner/web.py), returning version 1 and the ordered fields from `web_data.EDITABLE`. The existing authentication check protects the route; it returns no configuration values and does not read or modify configuration.
+
+Added focused coverage in [test_web.py](/private/tmp/sync-ablation-d4ca4cb377dc-z6f7lyhl/tests/test_web.py) for authentication, field order, value-free output, and unchanged files.
+
+`test_web_contracts.py` passed (10 tests), and `git diff --check` passed. The `test_web.py` suite could not complete because the environment denied binding its local HTTP test server (`PermissionError`); 17 HTTP tests errored during setup. No static UI files were changed.

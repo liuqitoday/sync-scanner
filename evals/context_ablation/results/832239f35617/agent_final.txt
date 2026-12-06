@@ -1,0 +1,3 @@
+Implemented authenticated `GET /api/config/schema` in [web.py](/private/tmp/sync-ablation-832239f35617-ibn7tsaj/src/sync_scanner/web.py). It returns version 1 and the editable section keys in their defined order, without config values. Added tests for the response contract and unauthenticated access in [test_web.py](/private/tmp/sync-ablation-832239f35617-ibn7tsaj/tests/test_web.py).
+
+`tests.test_web_contracts` passed (10 tests), and `git diff --check` passed. The HTTP tests could not run because the sandbox denied binding to localhost. I left the pre-existing deleted documentation files untouched.

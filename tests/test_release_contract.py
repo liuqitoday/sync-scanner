@@ -1,7 +1,12 @@
 """Release archive allowlist and package-data contracts."""
 
 import importlib.util
+import os
 import pathlib
+import subprocess
+import sys
+import tarfile
+import tempfile
 import unittest
 
 
@@ -31,7 +36,27 @@ class ReleaseContractTests(unittest.TestCase):
             "scripts/reconcile-remote-prefix.py",
             "scripts/migrate-endpoint-fingerprint.py",
             "config.example.json",
+            ".gitignore",
         } <= self.relative)
+
+    def test_extracted_release_contracts_run_without_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory)
+            built = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/build-release.py"), "--output", str(output)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            self.assertEqual(built.returncode, 0, built.stdout)
+            archive = next(output.glob("*.tar.gz"))
+            with tarfile.open(archive, "r:gz") as bundle:
+                bundle.extractall(output / "unpacked")
+            unpacked = next((output / "unpacked").iterdir())
+            checked = subprocess.run(
+                [sys.executable, "-m", "unittest", "tests.test_repo_contracts", "-q"],
+                cwd=unpacked, env=dict(os.environ, PYTHONPATH=str(unpacked / "src")),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout)
 
     def test_release_allowlist_does_not_ship_developer_context(self):
         # Design/architecture records are optional explanatory material. The

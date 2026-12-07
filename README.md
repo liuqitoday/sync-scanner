@@ -58,7 +58,7 @@ PYTHONPATH=src python3 -m sync_scanner -c config.json verify --sample 100 --down
 - [DSM 每日调度](#dsm-每日调度) · [账本备份与恢复演练](#账本备份与恢复演练)
 - [故障排查与边界](#故障排查与边界) · [开发验证](#开发验证)
 - [状态页面](docs/WEB.md) · [部署文档](docs/DEPLOYMENT.md) · [变更日志](CHANGELOG.md)
-- [可执行契约](docs/CONTRACTS.md) · [文本审计报告](evals/context_ablation/REPORT.md) · [安全说明](SECURITY.md)
+- [可执行契约](https://github.com/liuqitoday/sync-scanner/blob/main/docs/CONTRACTS.md) · [文本审计报告](https://github.com/liuqitoday/sync-scanner/blob/main/evals/context_ablation/REPORT.md) · [安全说明](SECURITY.md)
 
 ## 环境与安装
 
@@ -145,7 +145,7 @@ source 支持 `include` 和 `exclude` glob 数组。默认剪枝 `@eaDir`、`#re
 
 `plan` 会先在 `deletable` 中给出数量，并用 `DELETE` 列出前 N 个样例路径；核对后执行 `run`。每个目的地先完成上传，再删除旧路径，因此重命名会先上传新副本。删除失败的路径保持 `missing` 并记录错误，下次 run 自动重试；成功删除记为 `deleted`，不再重试。文件若在删除后重新出现在本地，会重新进入待传队列并补传。
 
-删除和上传共用本次 `max_duration`，但不消耗流量预算。若某个目的地的待传队列长期占满时长预算，删除会顺延；可临时调小 `--max-transfer`（例如 `--max-transfer 1G`）让本次 run 提前停止上传并转入删除阶段，或为单次维护运行提高 `--max-duration`。
+删除和上传共用本次 `max_duration`，但不消耗流量预算。某个目的地只要还有待传、失败或等待重试的文件，就会延后全部远端删除，保留重命名前的旧副本。预算不足或文件超过 `max_file_size` 同样会延后删除；应先排除上传故障或调整预算，使该目的地完成上传。
 
 边界：删除只覆盖账本中有成功证据的文件，不会为了寻找“远端独有”文件而递归列举远端；接管时记为 `remote_only` 的文件保持不动。删除按账本路径执行，不比对远端当前内容，因此同一 `remote_base` 不能让其他程序同时写入。`rclone delete` 只删除文件，不清理空目录。工具没有本地删除后的观察期，检测到缺失的当次 run 就会执行删除；如果本地删除属于误操作，应先从回收站或 115 全量副本恢复，而不是依赖云端回收站。
 
@@ -479,7 +479,7 @@ config.example.json 示例配置（rotation、change_guard、retry 全部启用�
 ## 参与
 
 - 提交前请跑一遍 `PYTHONPATH=src python3 -m unittest discover -s tests`，改动涉及真实传输时再设 `RCLONE_TEST_BINARY` 跑集成测试。
-- 这个项目的少数行为约束（不枚举远端、不重传、预算保守记账）是刻意设计；改动前先看[可执行契约](docs/CONTRACTS.md)，再运行对应的契约测试。
+- 这个项目的少数行为约束（不枚举远端、不重传、预算保守记账）是刻意设计；改动前先看[可执行契约](https://github.com/liuqitoday/sync-scanner/blob/main/docs/CONTRACTS.md)，再运行对应的契约测试。
 - 发现安全问题请不要开公开 issue，见 [SECURITY.md](SECURITY.md)。
 - 版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 

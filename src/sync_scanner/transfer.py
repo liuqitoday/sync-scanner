@@ -285,17 +285,23 @@ def run(service, destinations, run_id, started, max_transfer=None, max_duration=
                 report["deferred"] = max(0, report["planned"] - report["uploaded"] - report["failed"])
                 return result
             service.db.persist_observation(selected_sources(service.config, destinations))
-        # Deletions run after uploads so a rename uploads its new path before
-        # the old remote copy disappears. A destination-level transport abort
-        # suppresses destructive work for this run.
-        if not abort_destination:
+        # Merely finishing the upload phase is insufficient: a budget cutoff
+        # or a file-specific failure may leave a renamed file unprotected at
+        # its new path. Keep the old remote copies until this destination's
+        # upload queue is empty, including files excluded for this run.
+        report["remaining"] = summary["ready"] + summary["retry_waiting"] + summary["retry_stopped"]
+        if not abort_destination and not report["blocked"] and not report["remaining"]:
             removed = deletion.run_destination(service, dest, budget, report)
             budget_hit = budget_hit or removed["budget_exhausted"]
             had_failure = had_failure or bool(report["delete_failed"])
+        elif deletion.enabled(dest):
+            report["delete_deferred"] = report["deletable"]
+            if report["delete_deferred"]:
+                result["warnings"].append("%s 的上传尚未完成，已延后 %d 个远端删除，保留旧副本"
+                                          % (dest["name"], report["delete_deferred"]))
         report["failed"] = max(len(failed), summary["retry_stopped"])
         if report["blocked"]:
             report["failed"] = max(report["failed"], report["planned"] - report["uploaded"])
-        report["remaining"] = summary["ready"] + summary["retry_waiting"] + summary["retry_stopped"]
         report["deferred"] = max(0, report["remaining"] - report["failed"])
         had_failure |= bool(report["failed"] or report["remaining"])
     result["exit_code"] = 8 if budget_hit else (1 if had_failure else 0)

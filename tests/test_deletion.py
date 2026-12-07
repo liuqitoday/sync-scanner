@@ -193,6 +193,77 @@ class DeletionPolicyTests(unittest.TestCase):
         status = self.status()
         self.assertEqual((status["mirror"]["deletable"], status["mirror"]["deleted"], status["mirror"]["missing"]), (0, 1, 0))
 
+    def test_rename_keeps_old_remote_until_upload_fits_the_budget(self):
+        self.adopt()
+        (self.local / "existing.txt").rename(self.local / "renamed.txt")
+        limited = self.run_upload(max_transfer="1B")
+        self.assertEqual(limited["exit_code"], 8, limited)
+        mirror = limited["destinations"]["mirror"]
+        self.assertEqual((mirror["uploaded"], mirror["deleted"], mirror["delete_deferred"]), (0, 0, 1))
+        self.assertFalse(self.deletes())
+        self.assertEqual((self.transport.roots["mirror"] / "photos/existing.txt").read_bytes(), b"original")
+        self.assertFalse((self.transport.roots["mirror"] / "photos/renamed.txt").exists())
+
+        self.transport.calls.clear()
+        completed = self.run_upload()
+        self.assertEqual(completed["exit_code"], 0, completed)
+        self.assertEqual((self.transport.roots["mirror"] / "photos/renamed.txt").read_bytes(), b"original")
+        self.assertFalse((self.transport.roots["mirror"] / "photos/existing.txt").exists())
+        operations = [call[0] for call in self.transport.calls if call[1] == "mirror"]
+        self.assertLess(operations.index("copy"), operations.index("delete"))
+
+    def test_rename_upload_failure_defers_only_the_affected_destination(self):
+        self.destinations[1].update(missing_policy="delete", confirm_delete=True)
+        self.adopt()
+        (self.local / "existing.txt").rename(self.local / "renamed.txt")
+        copy = self.transport.copy
+
+        def fail_mirror(source, dest, mapping, files_path, log_path, max_bytes, max_seconds):
+            if dest["name"] == "mirror":
+                Path(log_path).touch()
+                return TransferResult(1, 0, set(), error="HTTP 413")
+            return copy(source, dest, mapping, files_path, log_path, max_bytes, max_seconds)
+
+        with mock.patch.object(self.transport, "copy", side_effect=fail_mirror):
+            failed = self.run_upload()
+        self.assertEqual(failed["exit_code"], 1, failed)
+        mirror = failed["destinations"]["mirror"]
+        self.assertEqual((mirror["failed"], mirror["deleted"], mirror["delete_deferred"]), (1, 0, 1))
+        self.assertEqual(failed["destinations"]["archive"]["uploaded"], 1)
+        self.assertEqual(failed["destinations"]["archive"]["deleted"], 1)
+        self.assertEqual([call[1] for call in self.deletes()], ["archive"])
+        self.assertTrue((self.transport.roots["mirror"] / "photos/existing.txt").exists())
+        self.assertEqual(self.run_upload()["exit_code"], 0)
+        self.assertEqual((self.transport.roots["mirror"] / "photos/renamed.txt").read_bytes(), b"original")
+        self.assertFalse((self.transport.roots["mirror"] / "photos/existing.txt").exists())
+
+    def test_max_file_size_does_not_allow_deleting_an_unuploaded_rename(self):
+        self.adopt()
+        (self.local / "existing.txt").rename(self.local / "renamed.txt")
+        self.config["general"]["max_file_size"] = "1B"
+        limited = self.run_upload()
+        self.assertEqual(limited["exit_code"], 1, limited)
+        self.assertEqual(limited["destinations"]["mirror"]["delete_deferred"], 1)
+        self.assertFalse(self.deletes())
+        self.assertTrue((self.transport.roots["mirror"] / "photos/existing.txt").exists())
+
+    def test_retry_waiting_rename_keeps_the_previous_remote_copy(self):
+        self.config["retry"].update(enabled=True, wait_in_run=False)
+        self.service.retry.policy.update(self.config["retry"])
+        self.adopt()
+        (self.local / "existing.txt").rename(self.local / "renamed.txt")
+        diagnostic = {"kind": "transient", "scope": "file", "reason": "HTTP 503", "retry_after": 60}
+        with mock.patch.object(self.transport, "copy", return_value=TransferResult(
+                1, 0, set(), error="HTTP 503", failures={"renamed.txt": diagnostic})):
+            failed = self.run_upload()
+        self.assertEqual(failed["exit_code"], 1, failed)
+        waiting = self.run_upload()
+        self.assertEqual(waiting["exit_code"], 1, waiting)
+        self.assertGreater(waiting["destinations"]["mirror"]["retry_waiting"], 0)
+        self.assertEqual(waiting["destinations"]["mirror"]["delete_deferred"], 1)
+        self.assertFalse(self.deletes())
+        self.assertTrue((self.transport.roots["mirror"] / "photos/existing.txt").exists())
+
     def test_blacklisted_path_is_not_deleted(self):
         self.adopt()
         (self.local / "existing.txt").unlink()

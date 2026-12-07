@@ -37,7 +37,7 @@ def release_files(root):
     return sorted(list((root / "src").rglob("*.py")) + list((root / "tests").glob("*.py"))
                   + [root / "src/sync_scanner/web_static" / name for name in ("index.html", "style.css", "app.js")]
                   + docs
-                  + [root / p for p in ("README.md", "SECURITY.md", "CHANGELOG.md", "LICENSE",
+                  + [root / p for p in ("README.md", "SECURITY.md", "CHANGELOG.md", "LICENSE", ".gitignore",
                                         "pyproject.toml", "config.example.json",
                                         "scripts/run-daily.sh", "scripts/run-web.sh", "scripts/build-release.py",
                                         "scripts/migrate-endpoint-fingerprint.py",

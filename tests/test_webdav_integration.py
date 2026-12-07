@@ -275,6 +275,30 @@ class WebDAVCLIIntegrationTests(unittest.TestCase):
         self.cli("run")
         self.assertEqual(len(self.invocations()), calls_before, "repeated run deleted or transferred again")
 
+    def test_rename_budget_cutoff_keeps_remote_copy_until_later_upload(self):
+        self.config["change_guard"] = {"enabled": True}
+        self.config["destinations"][1].update(missing_policy="delete", confirm_delete=True)
+        self.save_config()
+        self.initialize()
+        (self.local_sources["homes"] / "deleted.txt").rename(self.local_sources["homes"] / "renamed.txt")
+        calls_before = self.invocations()
+
+        limited = self.cli("run", "--dest", "second", "--max-transfer", "1B", expected=8)
+        mirror = limited["destinations"]["second"]
+        self.assertEqual((mirror["uploaded"], mirror["deleted"], mirror["delete_deferred"]), (0, 0, 1))
+        self.assertEqual(self.invocations(), calls_before, "budget-limited rename must not delete the old copy")
+        self.assertEqual(self.remote_path("second", "homes", "deleted.txt").read_bytes(), b"keep-on-remote")
+        self.assertFalse(self.remote_path("second", "homes", "renamed.txt").exists())
+
+        completed = self.cli("run", "--dest", "second")
+        self.assertEqual(completed["destinations"]["second"]["uploaded"], 1)
+        self.assertEqual(completed["destinations"]["second"]["deleted"], 1)
+        self.assertEqual(self.remote_path("second", "homes", "renamed.txt").read_bytes(), b"keep-on-remote")
+        self.assertFalse(self.remote_path("second", "homes", "deleted.txt").exists())
+        calls = self.invocations()[len(calls_before):]
+        self.assertLess(next(i for i, call in enumerate(calls) if call[0] == "copy"),
+                        next(i for i, call in enumerate(calls) if call[0] == "delete"))
+
     def test_complete_incremental_workflow_and_offline_noop(self):
         self.initialize()
         before = self.snapshot(self.root)

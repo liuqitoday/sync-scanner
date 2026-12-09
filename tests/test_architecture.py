@@ -18,7 +18,7 @@ EXPECTED = {
     "__main__": ["cli"],
     "adoption": ["cloudsync", "domain", "errors", "identity", "paths", "scanner"],
     "change_guard": ["config", "errors"],
-    "cli": ["config", "db", "errors", "preflight", "rclone", "rotation", "runtime", "scanner", "service", "web"],
+    "cli": ["config", "db", "errors", "outcome", "preflight", "rclone", "rotation", "runtime", "scanner", "service", "web"],
     "cloudsync": ["errors", "fsutil"],
     "config": ["errors", "limits", "paths"],
     "db": ["errors", "identity", "scanner", "schema"],
@@ -31,6 +31,7 @@ EXPECTED = {
     "identity": ["errors"],
     "limits": [],
     "maintenance": [],
+    "outcome": [],
     "paths": [],
     "planning": ["config", "deletion", "domain", "identity"],
     "preflight": ["db", "errors", "identity", "rclone", "scanner"],
@@ -46,7 +47,7 @@ EXPECTED = {
     "transfer": ["config", "deletion", "diagnostics", "domain", "errors", "identity", "planning", "rclone", "rotation", "run_budget", "scanner"],
     "verification": ["domain", "errors", "identity", "scanner"],
     "web": ["errors", "web_data"],
-    "web_data": ["config", "db", "diagnostics", "errors", "limits", "rotation", "runtime", "status"],
+    "web_data": ["config", "db", "diagnostics", "errors", "limits", "outcome", "rotation", "runtime", "status"],
 }
 
 

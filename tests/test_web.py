@@ -259,6 +259,9 @@ os._exit(0)
             json.dumps({"level": "info", "msg": "Deleted", "object": "b"}) + "\n")
         detail = self.dashboard.run_detail(artifact.run_dir.name)
         summary = detail["summary"]
+        self.assertEqual((summary["outcome"], summary["severity"]), ("partial", "warning"))
+        history = self.dashboard.history()[0]
+        self.assertEqual((history["outcome"], history["severity"]), ("partial", "warning"))
         self.assertEqual(summary["scanned"], 10)
         self.assertEqual(summary["sources"]["photos"]["errors_count"], 0)
         destination = summary["destinations"]["A"]

@@ -1,6 +1,6 @@
 # NAS 备份控制台
 
-0.4.0 起提供可选的 `web` 服务，当前版本 0.6.1。控制台用于查看 NAS 的备份状态、排查运行异常和调整常用配置。服务使用 Python 标准库，页面使用原生 HTML/CSS/JavaScript；不需要 Docker、Node、npm、pip 或额外数据库。每日备份仍由原来的 DSM 任务执行。
+0.4.0 起提供可选的 `web` 服务，当前版本 0.6.2。控制台用于查看 NAS 的备份状态、排查运行异常和调整常用配置。服务使用 Python 标准库，页面使用原生 HTML/CSS/JavaScript；不需要 Docker、Node、npm、pip 或额外数据库。每日备份仍由原来的 DSM 任务执行。
 
 ## 启动与登录
 

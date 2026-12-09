@@ -16,6 +16,7 @@ from .runtime import RunArtifacts, RunLock
 from .service import Service
 from .rotation import select_for_command
 from .scanner import require_safe_filesystem
+from .outcome import result_outcome, scheduler_exit
 
 
 def positive(value):
@@ -79,6 +80,8 @@ def parser():
             command.add_argument("--dry-run", "--plan", action="store_true", dest="dry_run")
             command.add_argument("--max-transfer")
             command.add_argument("--max-duration")
+            command.add_argument("--exit-policy", choices=("native", "off", "failure", "issues"), default="native",
+                                 help="调度退出策略：native 原始退出码；off 忽略业务结果；failure 仅失败/需介入；issues 包含所有未完成项")
         if name == "approve-changes":
             command.add_argument("--token", required=True, help="最近一次 plan/run 输出的变更批准令牌")
         if name == "retry-reset":
@@ -91,6 +94,10 @@ def _print(result, as_json):
         print(json.dumps(result, ensure_ascii=False))
         return
     print("%s: %s (exit %s)" % (result.get("command", "sync-scanner"), result.get("status", "error"), result["exit_code"]))
+    if result.get("outcome"):
+        names = {"success": "已完成", "skipped": "无待办", "partial": "部分完成", "failed": "失败"}
+        print("  结果=%s 级别=%s 调度退出码=%s" %
+              (names[result["outcome"]], result["severity"], result["process_exit_code"]))
     if result.get("error"):
         print(result["error"])
     rotation = result.get("rotation", {})
@@ -184,6 +191,8 @@ def execute(args, started):
         from .web import serve
         return serve(args, config)
     command = "plan" if args.preview or (args.command == "run" and args.dry_run) else args.command
+    if command != "run" and getattr(args, "exit_policy", "native") != "native":
+        raise ConfigError("--exit-policy 仅用于实际 run，不能与 --plan / --dry-run 合用")
     if command is None:
         raise ConfigError("请指定命令，例如 init / plan / run")
     dests, rotation = select_for_command(config, command, getattr(args, "dest", None))
@@ -273,6 +282,7 @@ def execute(args, started):
                                    "elapsed": round(time.monotonic() - started, 3),
                                    "finished_at": time.time(), "started_at": time.time() - (time.monotonic() - started)})
                     result["status"] = {0: "ok", 5: "paused", 8: "budget_exhausted"}.get(result["exit_code"], "failed")
+                    finalize_result(result, getattr(args, "exit_policy", "native"))
                     if artifacts:
                         result["log_dir"] = str(artifacts.run_dir)
                         try:
@@ -281,9 +291,10 @@ def execute(args, started):
                             # A missing/full log disk must not skip the ledger
                             # finalization or lose the completed upload counts.
                             result.setdefault("warnings", []).append("运行摘要或日志写入失败: %s" % exc)
+                            result["error"] = "运行摘要或日志写入失败，请检查日志目录和剩余空间"
                             if result["exit_code"] in (0, 8):
-                                result.update(exit_code=4, status="failed",
-                                              error="运行摘要或日志写入失败，请检查日志目录和剩余空间")
+                                result.update(exit_code=4, status="failed")
+                            finalize_result(result, getattr(args, "exit_policy", "native"))
                             artifacts.progress("finished", status=result["status"], exit_code=result["exit_code"])
                     if run_id is not None:
                         db.finish_run(run_id, result)
@@ -304,6 +315,12 @@ def error_result(exc):
     return {"exit_code": 4, "error": "本地文件系统错误: %s" % exc}
 
 
+def finalize_result(result, policy="native"):
+    result.update(result_outcome(result))
+    result["exit_policy"] = policy
+    result["process_exit_code"] = scheduler_exit(result, policy)
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     started = time.monotonic()
@@ -322,8 +339,11 @@ def main(argv=None):
         result.setdefault("command", args.command or "plan")
         result.setdefault("elapsed", round(time.monotonic() - started, 3))
         result.setdefault("status", {0: "ok", 5: "paused", 8: "budget_exhausted"}.get(result["exit_code"], "failed"))
+        policy = getattr(args, "exit_policy", "native") if args.command == "run" and not args.preview and not args.dry_run else "native"
+        if "process_exit_code" not in result:
+            finalize_result(result, policy)
         _print(result, args.json)
-        return result["exit_code"]
+        return result["process_exit_code"]
     finally:
         os.umask(previous_umask)
         signal.signal(signal.SIGTERM, old_handler)

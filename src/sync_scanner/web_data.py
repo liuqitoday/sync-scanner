@@ -18,6 +18,7 @@ from .db import Manifest
 from .errors import ConfigError, LockBusy, ScannerError
 from .limits import DESTINATION_LIMIT_KEYS, effective_limits, overridden_limits
 from .diagnostics import classify_error
+from .outcome import result_outcome
 from .rotation import select_for_command
 from .runtime import RCLONE_LOG_RE, RUN_DIR_RE, RunLock, atomic_write
 from .status import deletion_mappings, read_status, recorded_deletion_preview
@@ -190,8 +191,10 @@ def _apply_settings(raw, settings, destination_limits):
 
 
 def compact_summary(value):
-    keys = ("command", "status", "exit_code", "run_id", "started_at", "finished_at", "elapsed", "recovered")
+    keys = ("command", "status", "exit_code", "run_id", "started_at", "finished_at", "elapsed", "recovered",
+            "exit_policy", "process_exit_code")
     result = {key: value[key] for key in keys if key in value}
+    result.update(result_outcome(value))
     result["destinations"] = {}
     destinations = value.get("destinations", {})
     for name, data in (destinations.items() if isinstance(destinations, dict) else ()):
@@ -199,7 +202,7 @@ def compact_summary(value):
             continue
         result["destinations"][name] = {key: data[key] for key in (
             "planned", "uploaded", "bytes", "failed", "remaining", "pending", "deleted",
-            "delete_failed", "delete_deferred", "retry_waiting", "retry_stopped",
+            "deletable", "delete_failed", "delete_deferred", "delete_skipped", "retry_waiting", "retry_stopped",
             "next_retry_at", "retry_destination", "blocked", "paused") if key in data}
     guard = value.get("change_guard", {})
     guard = guard if isinstance(guard, dict) else {}
@@ -280,8 +283,10 @@ def detail_summary(value):
     """
     keys = ("command", "status", "exit_code", "run_id", "started_at", "finished_at",
             "elapsed", "recovered", "scanned", "new_count", "changed_count",
-            "missing_count", "uploaded_count", "uploaded_bytes", "error_count", "log_dir")
+            "missing_count", "uploaded_count", "uploaded_bytes", "error_count", "log_dir",
+            "exit_policy", "process_exit_code")
     result = {key: value[key] for key in keys if key in value}
+    result.update(result_outcome(value))
     result["destinations"] = {}
     destinations = value.get("destinations", {})
     for name, data in (destinations.items() if isinstance(destinations, dict) else ()):

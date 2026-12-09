@@ -134,6 +134,9 @@ class RunArtifacts:
         with open(self.path("run.log"), "a", encoding="utf-8") as stream:
             stream.write("%s: status=%s exit=%s\n" %
                          (result.get("command"), result.get("status"), result.get("exit_code")))
+            if result.get("outcome"):
+                stream.write("outcome=%s severity=%s exit_policy=%s process_exit=%s\n" %
+                             (result["outcome"], result["severity"], result["exit_policy"], result["process_exit_code"]))
             for name, dest in result.get("destinations", {}).items():
                 stream.write("%s planned=%s uploaded=%s failed=%s bytes=%s retry_waiting=%s retry_stopped=%s next_retry_at=%s\n" %
                              (name, dest.get("planned", 0), dest.get("uploaded", 0),

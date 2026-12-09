@@ -1,22 +1,22 @@
-# NAS 部署与首次运行（0.6.1）
+# NAS 部署与首次运行（0.6.2）
 
 适用于 DS920+、DSM、Python 3.8+ 和 rclone v1.76.0 linux-amd64。每天执行一次脚本，由配置中的 rotation 选择当天目的地。此版本没有文件快照或历史版本。
 
 ## 1. 准备部署文件
 
-本机运行 `python3 scripts/build-release.py` 可生成 `dist/sync-scanner-0.6.1.tar.gz` 及 `.sha256`。压缩包只包含源码、静态页面、测试、示例配置、迁移工具与文档，不包含实际凭据、账本或日志。将包和校验文件复制到 NAS 的备份源以外目录，例如 `/volume1/backup/releases`：
+本机运行 `python3 scripts/build-release.py` 可生成 `dist/sync-scanner-0.6.2.tar.gz` 及 `.sha256`。压缩包只包含源码、静态页面、测试、示例配置、迁移工具与文档，不包含实际凭据、账本或日志。将包和校验文件复制到 NAS 的备份源以外目录，例如 `/volume1/backup/releases`：
 
 ```sh
 cd /volume1/backup/releases
-sha256sum -c sync-scanner-0.6.1.tar.gz.sha256
-tar -xzf sync-scanner-0.6.1.tar.gz
-cd sync-scanner-0.6.1
+sha256sum -c sync-scanner-0.6.2.tar.gz.sha256
+tar -xzf sync-scanner-0.6.2.tar.gz
+cd sync-scanner-0.6.2
 sha256sum -c SHA256SUMS
 ```
 
 首次安装时将解压目录中的 `src`、`scripts`、`docs`、`README.md` 和 `config.example.json` 复制到 `/volume1/backup/sync-scanner`，另建 `bin` 存放经发布 SHA-256 核对的 rclone linux-amd64。无需 pip 或第三方 Python 包。
 
-已有部署升级时先确保 DSM 的每日任务不会在文件替换期间启动，等待正在执行的程序结束，使用 [README 的 SQLite backup 方法](../README.md#账本备份与恢复演练) 保存一致账本、`config.json` 和原 `rclone.conf`，再替换代码。不要覆盖现有配置、口令、账本和日志。从 0.5.3 或 0.6.0 升级到 0.6.1 不修改账本结构，也不改变已保存的删除策略和上传排除路径；替换代码后只需重启 Web 服务，无需重新接管或重跑备份。旧 schema 1/2 在首次写入命令时自动增量迁移为 3；不能让更旧的程序打开 schema 3。
+已有部署升级时先确保 DSM 的每日任务不会在文件替换期间启动，等待正在执行的程序结束，使用 [README 的 SQLite backup 方法](../README.md#账本备份与恢复演练) 保存一致账本、`config.json` 和原 `rclone.conf`，再替换代码。不要覆盖现有配置、口令、账本和日志。从 0.5.3、0.6.0 或 0.6.1 升级到 0.6.2 不修改账本结构，也不改变已保存的删除策略和上传排除路径；替换代码后只需重启 Web 服务，无需重新接管或重跑备份。旧 schema 1/2 在首次写入命令时自动增量迁移为 3；不能让更旧的程序打开 schema 3。
 
 ### 0.4.1 账号身份升级
 
@@ -211,7 +211,19 @@ NAME 使用配置中的对应网盘名称。会话编号要求正整数，不允
 
 不加 --dest，不分别为三家建立每日任务。至少观察一个完整三天轮换周期及 NAS 重启后的无变化运行。运行后查任务结果，能用 DSM 的任务失败通知时启用该选项；程序目前没有发送消息或邮件的通知集成。
 
-| 退出码 | 操作 |
+如果希望 DSM 只在仍有未解决问题时触发失败通知，可以显式选择通用的退出策略：
+
+```sh
+/volume1/backup/sync-scanner/scripts/run-daily.sh \
+  -c /volume1/backup/sync-scanner/config.json \
+  --exit-policy issues
+```
+
+`native` 保持程序原始退出码，也是默认行为；`off` 只适合不希望 DSM 根据业务结果发出通知的环境；`failure` 只对失败或需要人工介入的结果返回非零；`issues` 还会对部分完成、等待重试或其他未解决问题返回非零。配置错误、锁错误、数据库错误和其他致命错误在所有策略下仍返回非零。原始运行结果会继续写入摘要、账本和日志，策略只影响交给 DSM 的进程退出码。
+
+启用该策略时，DSM 任务脚本必须直接保留 `run-daily.sh` 的退出码，并开启任务错误通知。不要在脚本中把退出码 `8` 或其他非零码改写为 `0`，否则新的结果策略不会触发 DSM 通知。`issues` 会把纯预算耗尽造成的部分完成也算作未完成项；如果只希望非零表示失败或需要人工介入，应使用 `failure`。
+
+| 原始运行退出码（`native`） | 操作 |
 | --- | --- |
 | 0 | 完成或没有待传 |
 | 1 | 有未完成、仍在冷却或重试耗尽的文件；检查状态和日志 |

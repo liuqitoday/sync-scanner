@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
 
-**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.6.1**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
+**English summary** — sync-scanner is a dependency-free Python tool that keeps a local SQLite ledger and uses `rclone` to upload new or changed NAS files to one or more WebDAV destinations. A normal run scans local metadata only; it does not enumerate the remote tree. Existing remote data can be adopted read-only with `adopt`, so an initial migration does not re-upload files that are already present. The current release is **0.6.2**; see the [changelog](CHANGELOG.md) and [NAS deployment guide](docs/DEPLOYMENT.md) for release and production details.
 
 sync-scanner 是一个每天运行一次的本地账本工具：扫描 NAS 的文件元数据，只把新增或变化的文件交给 `rclone` 上传到 WebDAV。它使用 Python 标准库和 SQLite，不要求生产环境执行 `pip install`；CLI 和用户文案以中文为主。
 
@@ -362,7 +362,7 @@ plan 与 run 使用同一差异逻辑，但 plan 不更新扫描结果、不写�
 
 `wait_in_run=false` 在本轮完成可执行的工作后退出，下次外部调度检查时间是否已到；它不创建后台定时器。旧配置没有 retry 块时默认禁用应用层退避，保持旧行为。已有冷却时间和停止标记仍会被读取，关闭开关或提高次数上限不会清除已停止记录。
 
-`plan` / `status` / 运行摘要提供 `retry_waiting`、`retry_stopped`、`retry_destination`、受影响路径样本与 `next_retry_at`（Unix 秒）。run 返回 1 表示仍有未完成项，返回 8 表示运行窗口/预算不足。成功 run 即使此前出现临时失败，也可返回 0；日志保留尝试过程。
+`plan` / `status` / 运行摘要提供 `retry_waiting`、`retry_stopped`、`retry_destination`、受影响路径样本与 `next_retry_at`（Unix 秒）。run 返回 1 表示仍有未完成项，返回 8 表示运行窗口/预算不足。成功 run 即使此前出现临时失败，也可返回 0；日志保留尝试过程。每次 run 摘要还提供 `outcome` 和 `severity`，分别为 `success`、`partial`、`failed`、`skipped` 和 `info`、`warning`、`error`。它们只根据本轮已经计算的汇总计数生成，不读取历史日志或逐文件列表，因此不会增加扫描或数据库查询。
 
 排除故障后执行 `retry-reset --dest NAME`，或者显式 `retry-reset --all`，再 plan/run。重置只清重试状态，不改成功记录、不上传、不解除异常保护；源文件内容版本发生变化可获得新的文件尝试额度，但目的地整体停止仍需重置。不要让脚本在失败后自动 reset。
 
@@ -386,7 +386,7 @@ NAS 在计划时刻关机时不补跑，下次计划时间执行即可。脚本�
 ./scripts/run-daily.sh --dry-run -c ./config.json --dest 115 --limit 20
 ```
 
-脚本中的 `--plan`、`--dry-run` 均调用 `plan`，其余参数应为 plan 支持的参数。可通过 `SYNC_SCANNER_PYTHON` 指定 Python 可执行文件，通过 `SYNC_SCANNER_CONFIG` 指定默认配置。所有参数按原始参数边界传递，支持路径中的空格；脚本返回 CLI 的原始退出码。
+脚本中的 `--plan`、`--dry-run` 均调用 `plan`，其余参数应为 plan 支持的参数。可通过 `SYNC_SCANNER_PYTHON` 指定 Python 可执行文件，通过 `SYNC_SCANNER_CONFIG` 指定默认配置。所有参数按原始参数边界传递，支持路径中的空格；默认情况下脚本返回 CLI 的原始退出码，指定 `--exit-policy` 后返回该策略映射的调度退出码。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -398,7 +398,17 @@ NAS 在计划时刻关机时不补跑，下次计划时间执行即可。脚本�
 | `5` | 异常变更保护暂停、缺少可信基准，或批准令牌无效；需人工核对 |
 | `8` | 本次预算用尽，剩余文件下次继续 |
 
-rclone 的流量上限退出码是 8，时长上限退出码是 10，本工具都转换为 8。planner 在剩余字节仍大于 0、但装不下待传的完整文件时，也会报告预算用尽；退出 8 不代表已精确发送到配置值。一次运行会生成可读日志与 JSON 摘要，记录扫描和各目的地的 planned/uploaded/failed/bytes；其中 bytes 是用于保守预算记账的 rclone 计数。失败时先查看配置中的日志目录。预算停止不等于目的地数据已全部完成。
+rclone 的流量上限退出码是 8，时长上限退出码是 10，本工具都转换为 8。planner 在剩余字节仍大于 0、但装不下待传的完整文件时，也会报告预算用尽；退出 8 不代表已精确发送到配置值。一次运行会生成可读日志与 JSON 摘要，记录扫描和各目的地的 planned/uploaded/failed/bytes；其中 bytes 是用于保守预算记账的 rclone 计数。摘要还给出 `outcome`（`success`、`partial`、`failed`、`skipped`）和 `severity`（`info`、`warning`、`error`）。它们由本轮汇总计数直接计算，不进行额外扫描。失败时先查看配置中的日志目录。预算停止不等于目的地数据已全部完成。
+
+实际调度可以选择是否把这些结果映射为进程退出码。默认 `native` 保留原有退出码。`run --exit-policy failure` 只让失败或需要人工介入的结果返回非零，`run --exit-policy issues` 还会让部分完成和未解决错误返回 1，`run --exit-policy off` 对这些业务结果返回 0。配置、锁、数据库和其他致命错误在任何策略下仍返回原非零码。原始任务结果仍保存在摘要和账本中，策略只影响当前进程交给 DSM 等调度器的退出码。例如：
+
+```sh
+/volume1/backup/sync-scanner/scripts/run-daily.sh \
+  -c /volume1/backup/sync-scanner/config.json \
+  --exit-policy issues
+```
+
+`failure` 适合只希望调度器提醒明确失败的任务，`issues` 适合把部分完成也交给调度器处理。这个选项不适用于 `plan` 或 `--dry-run`。
 
 ## 账本备份与恢复演练
 

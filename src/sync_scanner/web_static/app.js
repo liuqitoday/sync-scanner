@@ -16,6 +16,7 @@ const node = (tag, text, cls) => {const el = document.createElement(tag); if (te
 const tag = (text, cls = "") => node("span", text, `tag ${cls}`);
 const commandNames = {run: "备份任务", scan: "本地扫描", adopt: "接管已有备份", init: "初始化", verify: "备份校验", parity: "映射校验", "retry-reset": "重置重试", "approve-changes": "批准变更"};
 const resultNames = {ok: "已完成", failed: "有未完成项", paused: "保护暂停", budget_exhausted: "达到预算", interrupted: "运行中断", running: "正在运行"};
+const outcomeNames = {success: "已完成", partial: "部分完成", failed: "失败", skipped: "无待办"};
 const reasonText = value => {const reasons = {"HTTP 401": "认证失败", "HTTP 403": "访问被拒绝", "HTTP 413": "文件超过服务限制", "HTTP 429": "网盘限制请求频率", "HTTP 507": "网盘存储空间不足", "HTTP 503": "服务暂时不可用", "HTTP 504": "网关超时"}; return reasons[value] ? `${reasons[value]}（${value}）` : value;};
 const panels = {overview: "overview-page", destinations: "destination-page", history: "history-page", run: "run-page", settings: "settings-page"};
 const settingsGroups = {general: "传输限制", rotation: "轮换规则", protection: "重试与保护", rules: "文件规则"};
@@ -96,6 +97,11 @@ async function api(path, data) {
 
 function runStatus(run) {
   if (!run.complete) return isCurrent(run) ? ["正在运行", "info"] : ["未正常结束", "bad"];
+  if (run.outcome && !["paused", "interrupted"].includes(run.status)) {
+    const label = outcomeNames[run.outcome] || "未知";
+    const tone = run.severity === "error" || run.severity === "warning" ? "bad" : run.outcome === "partial" ? "wait" : "ok";
+    return [label, tone];
+  }
   return [resultNames[run.status] || run.status || "未知", run.status === "ok" ? "ok" : run.status === "budget_exhausted" ? "wait" : "bad"];
 }
 const isCurrent = run => !!(state.snapshot?.busy && !run.complete && state.snapshot.history[0]?.id === run.id);
@@ -185,7 +191,7 @@ function renderActivity(data) {
       const total = stopped.reduce((sum, [, report]) => sum + Number(report.retry_stopped || 0), 0);
       describe(total ? `${count(total)} 个文件已停止自动重试` : "目的地已停止自动重试", "查看失败原因。排除故障后，再从 NAS 重置重试。",
         routeLink("查看受影响目的地", stopped.length === 1 ? destinationHref(stopped[0][0]) : "#destinations"));
-    } else if (last && last.status !== "ok" && last.status !== "budget_exhausted") {
+    } else if (last && runStatus(last)[1] === "bad") {
       tone = runStatus(last)[1];
       describe(`最近备份：${runStatus(last)[0]}`, "查看本次运行的原因和建议，再决定下一步。", routeLink("查看运行详情", runHref(last.id)));
     } else if (blocked.length) {
@@ -195,6 +201,9 @@ function renderActivity(data) {
     } else if (last?.status === "budget_exhausted") {
       tone = "wait";
       describe("最近备份达到预算", "本次任务按预算停止，剩余文件留待后续任务处理。", routeLink("查看运行详情", runHref(last.id)));
+    } else if (last?.outcome === "partial") {
+      tone = "wait";
+      describe("最近备份部分完成", "本次任务完成了部分工作，剩余项目会在后续任务中继续处理。", routeLink("查看运行详情", runHref(last.id)));
     } else {
       describe("当前没有任务运行", last ? "下一次备份由 NAS 的计划任务启动。" : "尚无备份记录。请在 NAS 上初始化并接管，之后运行结果会显示在这里。",
         last ? routeLink("查看最近备份", runHref(last.id)) : null);
@@ -524,6 +533,9 @@ function renderHistory() {
     if (filters.destination !== "all" && !runDestinations(run).includes(filters.destination)) return false;
     if (filters.command !== "all" && run.command !== filters.command) return false;
     if (filters.result === "attention") return runStatus(run)[1] === "bad";
+    if (filters.result === "partial") return run.outcome === "partial";
+    if (filters.result === "noop") return run.outcome === "skipped";
+    if (filters.result === "ok" && run.outcome) return run.outcome === "success" || run.outcome === "skipped";
     if (filters.result === "running") return isCurrent(run);
     return filters.result === "all" || run.status === filters.result;
   }));
@@ -596,6 +608,7 @@ function renderRunDetails(detail) {
   result.append(node("h3", "结果与建议"));
   const current = state.snapshot?.busy && state.snapshot.current?.id === detail.id;
   const status = summary.status || (current ? "running" : "");
+  const label = summary.outcome ? runStatus({...summary, complete: true})[0] : resultNames[status] || "无结束摘要";
   const nextSteps = {
     budget_exhausted: "本次达到预算，未处理的文件留待后续任务。",
     paused: "核对受影响的源目录和变更报告，再从 NAS 决定是否批准。",
@@ -604,11 +617,18 @@ function renderRunDetails(detail) {
     running: "任务尚未结束，最新阶段可在总览查看。"
   };
     const results = node("div", null, "detail-grid");
-    for (const [label, value] of [["结果", resultNames[status] || "无结束摘要"], ["退出码", summary.exit_code ?? "—"], ["运行时长", summary.elapsed == null ? "—" : `${Math.round(summary.elapsed)} 秒`], ["运行编号", summary.run_id || detail.id]]) {
-      const item = node("div"); item.append(node("span", label), node("strong", value)); results.append(item);
+    for (const [name, value] of [["结果", label], ["退出码", summary.exit_code ?? "—"], ["运行时长", summary.elapsed == null ? "—" : `${Math.round(summary.elapsed)} 秒`], ["运行编号", summary.run_id || detail.id]]) {
+      const item = node("div"); item.append(node("span", name), node("strong", value)); results.append(item);
     }
     result.append(results);
     if (nextSteps[status]) result.append(node("p", nextSteps[status]));
+    if (summary.status === "budget_exhausted" && ["warning", "error"].includes(summary.severity)) {
+      result.append(node("p", "本次同时有未解决错误，请查看下方失败和重试明细。", "notice"));
+    }
+    if (summary.exit_policy && summary.exit_policy !== "native") {
+      const policies = {off: "关闭", failure: "仅失败", issues: "包含所有未完成项"};
+      result.append(node("p", `调度通知策略为${policies[summary.exit_policy] || summary.exit_policy}，调度退出码为 ${summary.process_exit_code}。`, "small muted"));
+    }
     for (const message of [summary.error, ...(summary.warnings || []), ...(summary.change_guard?.reasons || [])].filter(Boolean)) {
       result.append(node("p", message, "notice"));
     }

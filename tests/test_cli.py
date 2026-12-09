@@ -8,11 +8,13 @@ import sys
 import tempfile
 import unittest
 import hashlib
+import contextlib
+import io
 import sqlite3
 import time
 from unittest import mock
 
-from sync_scanner.cli import execute, parser
+from sync_scanner.cli import execute, main, parser
 from sync_scanner.config import load_config
 from sync_scanner.db import Manifest
 from sync_scanner.identity import fingerprint
@@ -142,6 +144,75 @@ class CLITests(unittest.TestCase):
         self.cli("run", "--max-duration", "0s", code=2)
         self.assertFalse((self.base / "state.db").exists())
 
+    def test_outcome_and_scheduler_policy_persist_through_real_run_and_retry(self):
+        self.cli("init")
+        from test_workflows import FakeTransport
+        remote = self.base / "remote"
+        (remote / "local").mkdir(parents=True)
+        (remote / "local" / "file.txt").write_bytes(b"content")
+        transport = FakeTransport({"test": remote})
+        transport.validate = lambda: None
+
+        def run(*options):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                process_code = main(["-c", str(self.config_path), "run", "--json"] + list(options))
+            result = json.loads(output.getvalue())
+            summary = json.loads((Path(result["log_dir"]) / "summary.json").read_text())
+            self.assertEqual(result, summary)
+            self.assertEqual(process_code, result["process_exit_code"])
+            database = Manifest(self.base / "state.db", readonly=True)
+            try:
+                self.assertEqual(json.loads(database.last_run()["summary"]), summary)
+            finally:
+                database.close()
+            return result
+
+        with mock.patch("sync_scanner.cli.Rclone", return_value=transport):
+            execute(parser().parse_args(["-c", str(self.config_path), "adopt", "--mode", "remote"]), time.monotonic())
+            first = run("--exit-policy", "issues")
+            self.assertEqual((first["outcome"], first["process_exit_code"]), ("skipped", 0))
+            for name in ("a", "b", "c"):
+                (self.source / name).write_bytes(b"x")
+            self.config["general"]["batch_size"] = 1
+            self.save()
+            transport.fail_paths.add("a")
+            partial = run("--max-transfer", "1B", "--exit-policy", "issues")
+            self.assertEqual((partial["exit_code"], partial["status"], partial["outcome"], partial["severity"], partial["process_exit_code"]),
+                             (8, "budget_exhausted", "partial", "warning", 1))
+            self.assertEqual(partial["destinations"]["test"]["uploaded"], 1)
+            self.assertEqual(partial["destinations"]["test"]["failed"], 1)
+            transport.fail_paths.clear()
+            transport.calls.clear()
+            complete = run("--exit-policy", "issues")
+            self.assertEqual((complete["outcome"], complete["process_exit_code"]), ("success", 0))
+            copied = [path for call in transport.calls if call[0] == "copy" for path in call[2]]
+            self.assertEqual(sorted(copied), ["a", "c"])
+            transport.calls.clear()
+            self.assertEqual(run()["outcome"], "skipped")
+            self.assertEqual(transport.calls, [])
+
+    def test_daily_wrapper_forwards_policy_and_preserves_raw_config_error(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/run-daily.sh"
+        environment = dict(self.environment, SYNC_SCANNER_PYTHON=sys.executable)
+        for policy, process_code in (("native", 2), ("off", 2), ("failure", 2), ("issues", 2)):
+            with self.subTest(policy=policy):
+                result = subprocess.run(["sh", str(script), "-c", str(self.base / "absent.json"),
+                                         "--exit-policy", policy, "--json"], env=environment,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, process_code, result.stderr)
+                data = json.loads(result.stdout)
+                self.assertEqual((data["exit_code"], data["process_exit_code"], data["outcome"], data["severity"]),
+                                 (2, process_code, "failed", "error"))
+
+    def test_policy_cannot_hide_dry_run_or_parser_errors(self):
+        self.cli("init")
+        self.cli("run", "--dry-run", "--exit-policy", "off", code=2)
+        self.cli("--plan", "run", "--exit-policy", "off", code=2)
+        result = subprocess.run([sys.executable, "-m", "sync_scanner", "run", "--exit-policy", "off", "--unknown"],
+                                env=self.environment, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+
     def test_active_lock_is_not_stolen(self):
         self.cli("init")
         with RunLock(self.base / "lock"):
@@ -258,6 +329,7 @@ class CLITests(unittest.TestCase):
                 mock.patch("sync_scanner.cli.RunArtifacts.write_summary", side_effect=OSError("disk full")):
             result = execute(args, time.monotonic())
         self.assertEqual(result["exit_code"], 4)
+        self.assertEqual((result["outcome"], result["severity"], result["process_exit_code"]), ("failed", "error", 4))
         self.assertEqual(result["destinations"]["test"]["uploaded"], 2)
         self.assertIn("摘要", result["error"])
         self.assertIsNone(instances[0].connection)

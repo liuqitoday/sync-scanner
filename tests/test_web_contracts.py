@@ -94,6 +94,18 @@ class WebContractTests(unittest.TestCase):
         labels = set(re.findall(r'\["([a-z_]+)"', block))
         self.assertEqual(labels, set(DESTINATION_LIMIT_KEYS))
 
+    def test_policy_entry_points_use_the_guarded_editor(self):
+        html, js = _read("index.html"), _read("app.js")
+        self.assertRegex(html, r'data-settings-panel="rules" aria-labelledby="destination-policies-title"')
+        self.assertIn('id="destination-policies"', html)
+        listing = js.split('function renderDestinationPage()', 1)[1].split('if (selected) {', 1)[0]
+        self.assertIn('deletionPolicySummary(dest, data.readonly)', listing)
+        self.assertIn('deletionPolicySummary(dest, config.readonly, dest.name)', js)
+        self.assertIn('deletionPolicySummary(dest, config.readonly)', js)
+        summary = js.split('function deletionPolicySummary(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('openDeletionPolicy(destination.name)', summary)
+        self.assertNotIn('requestConfig(', summary)
+
     def test_example_config_is_valid(self):
         config = load_config(ROOT / "config.example.json")
         self.assertTrue(config["sources"])

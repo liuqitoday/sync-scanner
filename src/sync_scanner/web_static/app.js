@@ -62,7 +62,7 @@ function signedOut(message = "") {
   clearTimeout(state.timer);
   if ($('config-review').open) $('config-review').close();
   if ($('deletion-policy-dialog').open) $('deletion-policy-dialog').close();
-  for (const id of ["activity-content", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
+  for (const id of ["activity-content", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "destination-policies", "policy-preview-examples"]) $(id).replaceChildren();
   $('boot').hidden = $('app').hidden = true;
   $('login').hidden = false;
   $('token').value = "";
@@ -297,13 +297,13 @@ function renderDestinationPage() {
       metric.append(node("span", label), node("strong", count(report?.[key])));
       metrics.append(metric);
     }
-    card.append(metrics);
+    card.append(metrics, deletionPolicySummary(dest, data.readonly));
     if (selected) {
       const roots = new Map(data.sources.map(source => [source.name, source.root]));
       const mapping = node("section", null, "run-section");
       mapping.append(node("h3", "路径映射"));
       for (const entry of dest.maps) mapping.append(node("p", `${roots.get(entry.source) || entry.source} → ${dest.remote}:${entry.remote_base}`, "mapping-line"));
-      card.append(mapping, deletionPolicySummary(dest, data.readonly));
+      card.append(mapping);
       const effective = data.effective?.destinations.find(value => value.name === dest.name);
       if (effective) {
         const limits = node("section", null, "run-section");
@@ -326,17 +326,19 @@ function renderDestinationPage() {
 const deletionPolicyEndpoint = "/api/config/deletion-policy";
 const policyNames = {keep: "保留远端", delete: "镜像删除"};
 
-function deletionPolicySummary(destination, readonly) {
+function deletionPolicySummary(destination, readonly, title = "删除策略") {
   const mirrored = destination.missing_policy === "delete", key = `deletion-policy:${destination.name}`;
-  const section = node("section", null, "run-section policy-summary");
+  const section = node("section", null, "policy-summary");
   const heading = node("div", null, "policy-heading");
-  const control = node("button", readonly ? "查看删除策略" : "修改删除策略", "text-button");
-  heading.append(node("h3", "删除策略"), tag(policyNames[mirrored ? "delete" : "keep"], mirrored ? "wait" : "ok"));
+  const action = readonly ? "查看删除策略" : "修改删除策略", control = node("button", action);
   control.type = "button";
+  control.setAttribute("aria-label", `${action}：${destination.name}`);
+  control.setAttribute("aria-haspopup", "dialog");
+  control.setAttribute("aria-controls", "deletion-policy-dialog");
   control.dataset.focusKey = key;
   control.onclick = () => openDeletionPolicy(destination.name);
-  section.append(heading, node("p", mirrored ? "本地文件缺失后，备份任务可能删除符合条件的远端副本。"
-    : "本地文件缺失不会触发远端删除。", "muted"), control);
+  heading.append(node("h3", title), tag(policyNames[mirrored ? "delete" : "keep"], mirrored ? "wait" : "ok"), control);
+  section.append(heading);
   if (state.policyFeedback?.destination === destination.name) {
     const feedback = node("p", state.policyFeedback.message, "notice info");
     feedback.setAttribute("role", "status");
@@ -1155,6 +1157,7 @@ async function loadConfig() {
 }
 
 function renderConfigRules(config) {
+    replaceStable($('destination-policies'), ...config.destinations.map(dest => deletionPolicySummary(dest, config.readonly, dest.name)));
     const roots = Object.fromEntries(config.sources.map(s => [s.name, s.root]));
     $('source-filter-section').hidden = false;
     $('source-filters').replaceChildren(...config.sources.map(source => {
@@ -1187,11 +1190,6 @@ function renderConfigRules(config) {
       const item = node("div", null, "mapping");
       item.append(node("strong", `${dest.name}（${dest.remote}）`));
       for (const map of dest.maps) item.append(node("div", `${roots[map.source]} → ${dest.remote}:${map.remote_base}`, "mapping-line"));
-      const mirrored = dest.missing_policy === "delete";
-      const policyLine = node("div", null, "mapping-line");
-      policyLine.append(tag(mirrored ? "镜像删除" : "保留远端", mirrored ? "info" : "ok"),
-        node("span", mirrored ? ` 本地删除时删除远端（confirm_delete=${dest.confirm_delete ? "true" : "false"}）` : " 本地删除时保留远端副本"));
-      item.append(policyLine);
       const limits = [["bwlimit", "独立限速"], ["max_transfer", "独立传输预算"], ["max_duration", "独立时长上限"], ["timeout", "独立 HTTP 超时"], ["contimeout", "独立连接超时"]].filter(([key]) => dest[key] != null).map(([key, label]) => `${label}：${dest[key]}`);
       if (limits.length) item.append(node("div", limits.join("；"), "mapping-line"));
       return item;
@@ -1213,10 +1211,7 @@ function renderEffectiveConfig(config) {
     head.append(node("strong", dest.name));
     head.append(dest.overrides?.length ? tag("有目的地覆盖", "wait") : tag("继承全局", "ok"));
     card.append(head);
-    const policyRow = node("div", null, "effective-row");
-    policyRow.append(node("span", "删除策略"), node("code",
-      dest.missing_policy === "delete" ? `镜像删除（confirm_delete=${dest.confirm_delete ? "是" : "否"}）` : "保留远端（keep）"));
-    card.append(policyRow);
+    card.append(deletionPolicySummary(dest, config.readonly));
     for (const [key, label] of effectiveLabels) {
       const row = node("div", null, "effective-row");
       row.append(node("span", label), node("code", dest[key] ?? "—"));
@@ -1723,7 +1718,7 @@ $('deletion-policy-dialog').addEventListener("close", () => {
   state.policyEditor = null;
   $('policy-confirmation').value = "";
   if (!state.authenticated || !editor) return;
-  const opener = [...$('destination-content').querySelectorAll('.policy-summary button')].find(button =>
+  const opener = [...document.querySelectorAll('.policy-summary button')].find(button =>
     button.dataset.focusKey === `deletion-policy:${editor.destination}` && !button.closest('[hidden]'));
   (opener || $('page-title')).focus({preventScroll: true});
   updateSaveState();

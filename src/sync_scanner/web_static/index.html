@@ -169,6 +169,11 @@
         <p class="settings-note muted">保存后在下一次备份任务生效。修改设置不会解除异常暂停或停止重试。</p>
         <div id="settings-loading" class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span>正在读取配置…</div>
         <button type="button" id="settings-retry" hidden>重新读取配置</button>
+        <section class="section" data-settings-panel="rules" aria-labelledby="destination-policies-title" hidden>
+          <div class="section-title"><h2 id="destination-policies-title">目的地删除策略</h2></div>
+          <p class="muted section-note">分别设置本地文件缺失时是否保留远端副本。开启镜像删除前需核对候选文件，保存不会立即删除文件。</p>
+          <div id="destination-policies"></div>
+        </section>
         <form id="settings-form" hidden>
           <div id="settings-fields" class="settings-grid"></div>
           <section id="destination-limits" class="section destination-limits" data-settings-panel="general" aria-label="目的地传输覆盖"></section>
@@ -204,7 +209,7 @@
         </section>
         <section id="mapping-section" class="section mapping-section" data-settings-panel="rules" hidden>
           <div class="section-title"><h2>源目录与目的地映射</h2><span class="tag">只读</span></div>
-          <p class="muted section-note">修改映射或账号请在 NAS 上操作并核对接管结果。删除策略在对应的目的地详情中修改。</p>
+          <p class="muted section-note">修改映射或账号请在 NAS 上操作并核对接管结果。</p>
           <div id="mappings"></div>
         </section>
       </section>

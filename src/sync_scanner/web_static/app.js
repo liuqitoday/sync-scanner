@@ -315,6 +315,7 @@ function renderDestinationPage() {
     if (data.rotation.scheduled_destination === dest.name) heading.append(tag("今日目标", "info"));
     const identity = node("div");
     identity.append(heading);
+    if (!selected) identity.append(node("p", `删除策略 · ${policyNames[dest.missing_policy]}`, "muted small"));
     if (report?.retry_destination?.reason) identity.append(node("p", reasonText(report.retry_destination.reason), "muted"));
     if (report?.next_retry_at) identity.append(node("p", `可重试于 ${date(report.next_retry_at)}`, "muted"));
     card.append(identity);
@@ -345,10 +346,6 @@ function renderDestinationPage() {
         card.append(limits);
       }
       card.append(routeLink("查看此目的地的运行记录", historyHref({destination: dest.name, command: "all", result: "all"})));
-    } else {
-      const summary = node("div", null, "policy-summary policy-heading");
-      summary.append(deletionPolicyTag(dest.missing_policy), deletionPolicyLink(dest, data.readonly));
-      card.append(summary);
     }
     list.append(card);
   }
@@ -370,9 +367,8 @@ function deletionPolicyTag(policy) {
 }
 
 function deletionPolicyLink(destination, readonly) {
-  const action = policyAction(readonly);
-  const link = routeLink(action, `${destinationHref(destination.name)}?panel=deletion-policy`);
-  link.setAttribute("aria-label", `${action}：${destination.name}`);
+  const link = routeLink(readonly ? "查看" : "修改", `${destinationHref(destination.name)}?panel=deletion-policy`);
+  link.setAttribute("aria-label", `${policyAction(readonly)}：${destination.name}`);
   link.setAttribute("aria-haspopup", "dialog");
   return link;
 }

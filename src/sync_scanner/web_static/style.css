@@ -244,12 +244,13 @@ main { padding-block: var(--space-8) var(--space-12) }
 .destination-list, .policy-list { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface) }
 .destination-card { min-width: 0; padding: var(--space-6) }
 .destination-card + .destination-card { border-top: 1px solid var(--line) }
-.destination-list:not(.single) .destination-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr); align-items: center; gap: var(--space-6) }
+.destination-list:not(.single) .destination-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); align-items: center; gap: var(--space-6) }
 #destination-content > .small { margin-bottom: 10px }
 .destination-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0 }
 .single .destination-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr)); margin-block: var(--space-4) var(--space-6) }
 .destination-heading { align-items: baseline }
 .destination-heading h2 { flex-basis: 100% }
+.destination-heading + .small { margin-top: var(--space-2) }
 .destination-card .run-section { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--line) }
 .destination-card .effective-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 6em) }
 .destination-card .effective-row .tag { justify-self: end }
@@ -261,6 +262,7 @@ main { padding-block: var(--space-8) var(--space-12) }
 .policy-list { margin: var(--space-3) 0 0; padding: 0; list-style: none }
 .policy-list li { padding: var(--space-1) var(--space-4); overflow-wrap: anywhere }
 .policy-list li + li { border-top: 1px solid var(--line) }
+.policy-list .text-button { min-inline-size: 44px; justify-content: center }
 
 .settings-nav { display: flex; flex-wrap: wrap; gap: 2px 17px; margin-bottom: 11px; border-bottom: 1px solid var(--line) }
 .settings-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 5px 3px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 620; text-decoration: none }
@@ -354,8 +356,6 @@ dialog::backdrop { background: rgba(24, 38, 57, .48) }
   .overview-lists { grid-template-columns: minmax(0, 1fr); gap: 0 }
   .metric-card { padding-inline: var(--space-4) }
   .settings-grid { grid-template-columns: minmax(0, 1fr) }
-  .destination-list:not(.single) .destination-card { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: var(--space-3) var(--space-6) }
-  .destination-list:not(.single) .policy-summary { grid-column: 1 / -1; border-top: 1px solid var(--line) }
 }
 
 @media (max-width: 760px) {
@@ -387,7 +387,7 @@ dialog::backdrop { background: rgba(24, 38, 57, .48) }
   .metric-card { padding: var(--space-3) var(--space-4) }
   .metric-card:nth-child(-n+2) { border-bottom: 1px solid var(--line) }
   .metric-card:nth-child(2) { border-right: 0 }
-  .destination-list:not(.single) .destination-card { grid-template-columns: minmax(0, 1fr) }
+  .destination-list:not(.single) .destination-card { grid-template-columns: minmax(0, 1fr); gap: var(--space-3) }
   .destination-heading h2 { flex-basis: auto }
   .event { grid-template-columns: minmax(0, 1fr) auto }
   .event code { grid-column: 1 / -1; grid-row: 2 }

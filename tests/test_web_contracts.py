@@ -95,15 +95,16 @@ class WebContractTests(unittest.TestCase):
         labels = set(re.findall(r'\["([a-z_]+)"', block))
         self.assertEqual(labels, set(DESTINATION_LIMIT_KEYS))
 
-    def test_policy_shortcuts_are_visible_in_settings_and_destinations(self):
+    def test_settings_links_to_policy_editor_and_destination_list_shows_saved_policy(self):
         html, js = _read("index.html"), _read("app.js")
         nav = re.search(r'<nav id="settings-nav"[^>]*>(.*?)</nav>', html, re.S)[1]
         self.assertIn('<a href="#settings/deletion" data-settings-nav="deletion">删除策略</a>', nav)
         self.assertRegex(html, r'data-settings-panel="deletion"[^>]*>[\s\S]*?<ul id="policy-list"')
         self.assertIn('deletionPolicyLink(dest, config.readonly)', js)
         page = js.split('function renderDestinationPage()', 1)[1].split('\n}', 1)[0]
-        self.assertIn('deletionPolicyLink(dest, data.readonly)', page)
-        self.assertIn('deletionPolicyTag(dest.missing_policy)', page)
+        self.assertNotIn('deletionPolicyLink(', page)
+        self.assertIn('policyNames[dest.missing_policy]', page)
+        self.assertIn('routeLink(dest.name, destinationHref(dest.name)', page)
 
     def test_policy_shortcuts_navigate_to_the_guarded_destination_editor(self):
         js = _read("app.js")

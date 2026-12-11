@@ -94,17 +94,18 @@ class WebContractTests(unittest.TestCase):
         labels = set(re.findall(r'\["([a-z_]+)"', block))
         self.assertEqual(labels, set(DESTINATION_LIMIT_KEYS))
 
-    def test_policy_entry_points_use_the_guarded_editor(self):
+    def test_only_destination_detail_opens_the_guarded_policy_editor(self):
         html, js = _read("index.html"), _read("app.js")
-        self.assertRegex(html, r'data-settings-panel="rules" aria-labelledby="destination-policies-title"')
-        self.assertIn('id="destination-policies"', html)
-        listing = js.split('function renderDestinationPage()', 1)[1].split('if (selected) {', 1)[0]
-        self.assertIn('deletionPolicySummary(dest, data.readonly)', listing)
-        self.assertIn('deletionPolicySummary(dest, config.readonly, dest.name)', js)
-        self.assertIn('deletionPolicySummary(dest, config.readonly)', js)
-        summary = js.split('function deletionPolicySummary(', 1)[1].split('\n}', 1)[0]
-        self.assertIn('openDeletionPolicy(destination.name)', summary)
-        self.assertNotIn('requestConfig(', summary)
+        self.assertNotIn('destination-policies', html + js)
+        page = js.split('function renderDestinationPage()', 1)[1].split('\n}', 1)[0]
+        self.assertRegex(page, r'if \(selected\) \{\s*card\.append\(deletionPolicySection\(')
+        self.assertIn('routeLink("查看详情", destinationHref(dest.name))', page)
+        self.assertIn('deletionPolicyTag(dest.missing_policy)', page)
+        self.assertEqual(js.count('deletionPolicySection('), 2)
+        self.assertEqual(js.count('openDeletionPolicy('), 2)
+        section = js.split('function deletionPolicySection(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('openDeletionPolicy(destination.name)', section)
+        self.assertNotIn('requestConfig(', section)
 
     def test_example_config_is_valid(self):
         config = load_config(ROOT / "config.example.json")

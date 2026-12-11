@@ -234,7 +234,7 @@ main { width: 100%; max-width: 1280px; min-width: 0; margin: 0 auto; padding: va
 .policy-summary { margin-top: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--line) }
 .policy-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px }
 .policy-heading h3 { min-width: 0; margin: 0; overflow-wrap: anywhere }
-.policy-heading button { margin-inline-start: auto; color: var(--accent) }
+.policy-heading :is(button, a) { margin-inline-start: auto; color: var(--accent) }
 .policy-summary .notice { margin: 5px 0 0 }
 
 .settings-nav { display: flex; flex-wrap: wrap; gap: 2px 17px; margin-bottom: 11px; border-bottom: 1px solid var(--line) }

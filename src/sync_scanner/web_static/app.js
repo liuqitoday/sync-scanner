@@ -62,7 +62,7 @@ function signedOut(message = "") {
   clearTimeout(state.timer);
   if ($('config-review').open) $('config-review').close();
   if ($('deletion-policy-dialog').open) $('deletion-policy-dialog').close();
-  for (const id of ["activity-content", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "destination-policies", "policy-preview-examples"]) $(id).replaceChildren();
+  for (const id of ["activity-content", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
   $('boot').hidden = $('app').hidden = true;
   $('login').hidden = false;
   $('token').value = "";
@@ -283,10 +283,8 @@ function renderDestinationPage() {
   const list = node("div", null, "destination-list");
   for (const dest of selected ? [selected] : data.destinations) {
     const report = data.ledger?.destinations[dest.name], card = node("article", null, "destination-card");
-    const heading = node("div", null, "destination-heading"), title = node("h2");
-    if (selected) title.textContent = dest.name;
-    else title.append(routeLink(dest.name, destinationHref(dest.name)));
-    heading.append(title, tag(...destinationStatus(data, report)));
+    const heading = node("div", null, "destination-heading");
+    heading.append(node("h2", dest.name), tag(...destinationStatus(data, report)));
     if (data.rotation.scheduled_destination === dest.name) heading.append(tag("今日目标", "info"));
     card.append(heading);
     if (report?.retry_destination?.reason) card.append(node("p", reasonText(report.retry_destination.reason), "muted"));
@@ -297,8 +295,9 @@ function renderDestinationPage() {
       metric.append(node("span", label), node("strong", count(report?.[key])));
       metrics.append(metric);
     }
-    card.append(metrics, deletionPolicySummary(dest, data.readonly));
+    card.append(metrics);
     if (selected) {
+      card.append(deletionPolicySection(dest, data.readonly));
       const roots = new Map(data.sources.map(source => [source.name, source.root]));
       const mapping = node("section", null, "run-section");
       mapping.append(node("h3", "路径映射"));
@@ -317,6 +316,12 @@ function renderDestinationPage() {
         card.append(limits);
       }
       card.append(routeLink("查看此目的地的运行记录", historyHref({destination: dest.name, command: "all", result: "all"})));
+    } else {
+      const summary = node("div", null, "policy-summary policy-heading");
+      const details = routeLink("查看详情", destinationHref(dest.name));
+      details.setAttribute("aria-label", `查看详情：${dest.name}`);
+      summary.append(node("span", "删除策略", "muted"), deletionPolicyTag(dest.missing_policy), details);
+      card.append(summary);
     }
     list.append(card);
   }
@@ -325,9 +330,13 @@ function renderDestinationPage() {
 
 const deletionPolicyEndpoint = "/api/config/deletion-policy";
 const policyNames = {keep: "保留远端", delete: "镜像删除"};
+const viewingDestination = name => state.route.page === "destinations" && state.route.name === name;
 
-function deletionPolicySummary(destination, readonly, title = "删除策略") {
-  const mirrored = destination.missing_policy === "delete", key = `deletion-policy:${destination.name}`;
+function deletionPolicyTag(policy) {
+  return tag(policyNames[policy], policy === "delete" ? "wait" : "ok");
+}
+
+function deletionPolicySection(destination, readonly) {
   const section = node("section", null, "policy-summary");
   const heading = node("div", null, "policy-heading");
   const action = readonly ? "查看删除策略" : "修改删除策略", control = node("button", action);
@@ -335,9 +344,9 @@ function deletionPolicySummary(destination, readonly, title = "删除策略") {
   control.setAttribute("aria-label", `${action}：${destination.name}`);
   control.setAttribute("aria-haspopup", "dialog");
   control.setAttribute("aria-controls", "deletion-policy-dialog");
-  control.dataset.focusKey = key;
+  control.dataset.focusKey = `deletion-policy:${destination.name}`;
   control.onclick = () => openDeletionPolicy(destination.name);
-  heading.append(node("h3", title), tag(policyNames[mirrored ? "delete" : "keep"], mirrored ? "wait" : "ok"), control);
+  heading.append(node("h3", "删除策略"), deletionPolicyTag(destination.missing_policy), control);
   section.append(heading);
   if (state.policyFeedback?.destination === destination.name) {
     const feedback = node("p", state.policyFeedback.message, "notice info");
@@ -351,6 +360,10 @@ function updatePolicyControls() {
   const editor = state.policyEditor, dialog = $('deletion-policy-dialog');
   if (!editor || !dialog.open) return;
   const {view, selection, loading, saving, stale, error} = editor;
+  if (!saving && !viewingDestination(editor.destination)) {
+    dialog.close();
+    return;
+  }
   const enabling = view?.policy === "keep" && selection === "delete";
   const readonly = !!(view?.readonly || state.snapshot?.readonly);
   const busy = !!(view?.busy || state.busy);
@@ -1157,7 +1170,6 @@ async function loadConfig() {
 }
 
 function renderConfigRules(config) {
-    replaceStable($('destination-policies'), ...config.destinations.map(dest => deletionPolicySummary(dest, config.readonly, dest.name)));
     const roots = Object.fromEntries(config.sources.map(s => [s.name, s.root]));
     $('source-filter-section').hidden = false;
     $('source-filters').replaceChildren(...config.sources.map(source => {
@@ -1211,7 +1223,6 @@ function renderEffectiveConfig(config) {
     head.append(node("strong", dest.name));
     head.append(dest.overrides?.length ? tag("有目的地覆盖", "wait") : tag("继承全局", "ok"));
     card.append(head);
-    card.append(deletionPolicySummary(dest, config.readonly));
     for (const [key, label] of effectiveLabels) {
       const row = node("div", null, "effective-row");
       row.append(node("span", label), node("code", dest[key] ?? "—"));
@@ -1537,6 +1548,7 @@ function applyRoute(moveFocus = true) {
   const route = readRoute(), previous = state.route;
   const {page} = route;
   state.route = route;
+  updatePolicyControls();
   const inRun = page === "run";
   const sameRun = inRun && previous.page === "run" && previous.id === route.id;
   if (!inRun) {state.runRequest++; state.runView = null;}
@@ -1718,8 +1730,7 @@ $('deletion-policy-dialog').addEventListener("close", () => {
   state.policyEditor = null;
   $('policy-confirmation').value = "";
   if (!state.authenticated || !editor) return;
-  const opener = [...document.querySelectorAll('.policy-summary button')].find(button =>
-    button.dataset.focusKey === `deletion-policy:${editor.destination}` && !button.closest('[hidden]'));
+  const opener = viewingDestination(editor.destination) ? $('destination-content').querySelector('[aria-controls="deletion-policy-dialog"]') : null;
   (opener || $('page-title')).focus({preventScroll: true});
   updateSaveState();
 });

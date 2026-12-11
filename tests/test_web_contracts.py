@@ -40,7 +40,8 @@ class WebContractTests(unittest.TestCase):
         pairs = (("ink", "surface"), ("muted", "paper"), ("muted", "surface"),
                  ("surface", "accent"), ("surface", "accent-hover"), ("accent", "paper"),
                  ("accent", "accent-soft"), ("muted", "accent-soft"), ("muted", "amber-soft"),
-                 ("muted", "red-soft"), ("green", "green-soft"), ("amber", "amber-soft"), ("red", "red-soft"))
+                 ("muted", "red-soft"), ("green", "green-soft"), ("amber", "amber-soft"), ("red", "red-soft"),
+                 ("surface", "status-surface"), ("status-muted", "status-surface"))
         for foreground, background in pairs:
             self.assertGreaterEqual(self._contrast(tokens[foreground], tokens[background]), 4.5,
                                     "%s on %s" % (foreground, background))

@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const state = {
-  snapshot: null, statusFailed: false, config: null, route: {page: "overview"},
+  snapshot: null, statusFailed: false, config: null, route: {}, linkOrigin: null,
   filters: {destination: "all", command: "all", result: "all"},
   authenticated: false, authEpoch: 0, timer: null, fetching: false,
   refreshSeconds: 15, busy: false, dirty: false, loadingConfig: false,
@@ -10,7 +10,12 @@ const state = {
   policyEditor: null, policyFeedback: null
 };
 const count = (value) => value == null ? "—" : Number(value).toLocaleString("zh-CN");
-const date = (value) => value ? new Date(typeof value === "number" ? value * 1000 : value).toLocaleString("zh-CN", {hour12: false}) : "—";
+const timestampFormat = new Intl.DateTimeFormat("zh-CN", {dateStyle: "short", timeStyle: "medium", hour12: false});
+function date(value) {
+  if (value == null || value === "") return "—";
+  const stamp = new Date(typeof value === "number" ? value * 1000 : value);
+  return Number.isFinite(stamp.getTime()) ? timestampFormat.format(stamp) : "—";
+}
 const bytes = (value) => {if (value == null) return "—"; let n = Number(value), i = 0; const units = ["B", "KiB", "MiB", "GiB", "TiB"]; while (n >= 1024 && i < 4) {n /= 1024; i++;} return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;};
 const node = (tag, text, cls) => {const el = document.createElement(tag); if (text != null) el.textContent = String(text); if (cls) el.className = cls; return el;};
 const tag = (text, cls = "") => node("span", text, `tag ${cls}`);
@@ -46,6 +51,8 @@ function notice(text) {
 function signedOut(message = "") {
   state.authEpoch++;
   state.authenticated = false;
+  state.route = {};
+  state.linkOrigin = null;
   state.snapshot = state.config = state.runView = state.review = null;
   state.limitFields = [];
   state.policyEditor = state.policyFeedback = null;
@@ -55,6 +62,7 @@ function signedOut(message = "") {
   $('blacklist-input').value = "";
   showBlacklistError("");
   state.dirty = state.busy = state.saving = state.fetching = state.statusFailed = false;
+  setRefreshing(false);
   state.loadingConfig = state.loadingReview = state.configError = state.configStale = false;
   state.settingsFocus = null;
   state.configFeedback = "";
@@ -62,7 +70,7 @@ function signedOut(message = "") {
   clearTimeout(state.timer);
   if ($('config-review').open) $('config-review').close();
   if ($('deletion-policy-dialog').open) $('deletion-policy-dialog').close();
-  for (const id of ["activity-content", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
+  for (const id of ["activity-status", "activity-body", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
   $('boot').hidden = $('app').hidden = true;
   $('login').hidden = false;
   $('token').value = "";
@@ -100,15 +108,21 @@ async function api(path, data) {
 
 function runStatus(run) {
   if (!run.complete) return isCurrent(run) ? ["正在运行", "info"] : ["未正常结束", "bad"];
+  if (run.status === "budget_exhausted") return ["达到预算", ["warning", "error"].includes(run.severity) ? "bad" : "wait"];
   if (run.outcome && !["paused", "interrupted"].includes(run.status)) {
     const label = outcomeNames[run.outcome] || "未知";
-    const tone = run.severity === "error" || run.severity === "warning" ? "bad" : run.outcome === "partial" ? "wait" : "ok";
+    const tone = run.severity === "error" || run.outcome === "failed" ? "bad" : run.severity === "warning" || run.outcome === "partial" ? "wait" : "ok";
     return [label, tone];
   }
-  return [resultNames[run.status] || run.status || "未知", run.status === "ok" ? "ok" : run.status === "budget_exhausted" ? "wait" : "bad"];
+  return [resultNames[run.status] || run.status || "未知", run.status === "ok" ? "ok" : "bad"];
 }
 const isCurrent = run => !!(state.snapshot?.busy && !run.complete && state.snapshot.history[0]?.id === run.id);
 const latestBackup = data => data.history.find(run => run.command === "run" && !isCurrent(run));
+
+function reportedTotal(reports, key) {
+  if (!reports.length || reports.some(report => !Number.isFinite(report?.[key]))) return null;
+  return reports.reduce((sum, report) => sum + report[key], 0);
+}
 
 function renderRotation(data) {
   const rotation = data.rotation, dests = data.destinations;
@@ -118,9 +132,9 @@ function renderRotation(data) {
   const upcoming = !rotation.enabled ? [] : index < 0 ? order : [...order.slice(index + 1), ...order.slice(0, index)];
   const today = $('today-destination');
   replaceStable(today, scheduled ? routeLink(scheduled, destinationHref(scheduled), "today-link") : document.createTextNode(rotation.enabled ? "轮换尚未开始" : "全部目的地"));
-  $('today-note').textContent = scheduled ? (upcoming.length ? "计划任务默认使用此目的地。" : "计划任务每天使用此目的地。")
+  $('today-note').textContent = scheduled ? (upcoming.length ? "" : "计划任务每天备份到此目的地")
     : rotation.enabled ? `从 ${rotation.start_date} 开始，每天轮换一个目的地。` : "未启用轮换，计划任务默认处理全部目的地。";
-  $('rotation-note').textContent = rotation.enabled ? `UTC${rotation.utc_offset}` : "";
+  $('rotation-note').textContent = rotation.enabled ? `${rotation.date} · UTC${rotation.utc_offset}` : "";
   replaceStable($('rotation'), ...upcoming.map((name, position) => {
     const step = node("li", null, "rotation-step");
     const day = scheduled ? ["明天", "后天"][position] || `${position + 1} 天后` : `第 ${position + 1} 顺位`;
@@ -133,21 +147,20 @@ function renderRotation(data) {
 function renderMetrics(data) {
   const destinations = data.destinations || [];
   const reports = data.ledger?.destinations || {};
-  const reportValues = destinations.map(dest => reports[dest.name]).filter(Boolean);
-  const pending = reportValues.reduce((total, report) => total + Number(report.pending || 0), 0);
-  const deletable = reportValues.reduce((total, report) => total + Number(report.deletable || 0), 0);
-  const waiting = reportValues.reduce((total, report) => total + Number(report.retry_waiting || 0), 0);
-  const stopped = reportValues.reduce((total, report) => total + Number(report.retry_stopped || 0), 0);
-  const guardLatched = !!data.ledger?.change_guard?.latched;
-  const ready = reportValues.filter(report => !report.blocked && !report.retry_stopped
-    && !["waiting", "stopped"].includes(report.retry_destination?.state) && !guardLatched).length;
+  const reportValues = destinations.map(dest => reports[dest.name]);
+  const available = reportValues.filter(report => report?.pending != null);
+  const complete = !!data.ledger && available.length === destinations.length;
+  const pending = reportedTotal(reportValues, "pending"), deletable = reportedTotal(reportValues, "deletable");
+  const waiting = reportedTotal(reportValues, "retry_waiting"), stopped = reportedTotal(reportValues, "retry_stopped");
+  const ready = available.filter(report => ["ok", ""].includes(destinationStatus(data, report)[1])).length;
   const last = latestBackup(data);
   $('metric-destinations').textContent = `${destinations.length} 个`;
-  $('metric-destinations-note').textContent = data.ledger ? `${ready} 个已就绪` : "等待首次账本统计";
-  $('metric-pending').textContent = data.ledger ? count(pending) : "—";
-  $('metric-pending-note').textContent = data.ledger ? `已备份 ${count(reportValues.reduce((total, report) => total + Number(report.ok || 0), 0))} 个${deletable ? ` · 待删远端 ${count(deletable)} 个` : ""}` : "包含等待重试";
-  $('metric-retry').textContent = data.ledger ? count(waiting + stopped) : "—";
-  $('metric-retry-note').textContent = data.ledger ? `等待 ${count(waiting)} · 停止 ${count(stopped)}` : "等待或停止重试";
+  const missing = data.ledger ? `已有 ${available.length} / ${destinations.length} 个目的地的统计` : "暂无账本统计";
+  $('metric-destinations-note').textContent = complete ? `${ready} 个已就绪` : missing;
+  $('metric-pending').textContent = complete ? count(pending) : "—";
+  $('metric-pending-note').textContent = complete ? `已备份 ${count(reportedTotal(reportValues, "ok"))} 个${deletable ? ` · 待删远端 ${count(deletable)} 个` : ""}` : missing;
+  $('metric-retry').textContent = waiting != null && stopped != null ? count(waiting + stopped) : "—";
+  $('metric-retry-note').textContent = complete ? `等待 ${count(waiting)} · 停止 ${count(stopped)}` : missing;
   $('metric-last-run').textContent = last ? runStatus(last)[0] : "—";
   $('metric-last-run-note').textContent = last ? (last.finished_at ? date(last.finished_at) : `开始于 ${date(last.started_at)}`) : "暂无备份记录";
 }
@@ -156,7 +169,8 @@ function renderActivity(data) {
   let tone = "", nextAction = null;
   const active = data.current, guard = data.ledger?.change_guard, last = latestBackup(data);
   const describe = (title, message, action) => {
-    content.push(node("h3", title, "hero-value"), node("p", message));
+    if ($('activity-status').textContent !== title) $('activity-status').textContent = title;
+    content.push(node("p", message));
     nextAction = action;
   };
   if (data.busy) {
@@ -166,14 +180,14 @@ function renderActivity(data) {
     const stage = names[activity.phase] || "备份或维护任务正在运行";
     const message = activity.phase === "waiting" ? `下次可重试：${date(activity.next_retry_at)}`
       : activity.phase === "uploading" ? `源目录：${activity.source || "—"}，第 ${activity.batch || "—"} 批`
-      : activity.phase === "deleting" ? `已删除 ${count(activity.deleted || 0)} 个远端副本，剩余 ${count(activity.delete_deferred || 0)} 个`
+      : activity.phase === "deleting" ? `已删除 ${count(activity.deleted)} 个远端副本，剩余 ${count(activity.delete_deferred)} 个`
       : "运行期间仍可查看状态，暂不能保存配置。";
     describe(activity.destination ? `${stage} · ${activity.destination}` : stage, message,
       active?.id ? routeLink("查看当前任务", runHref(active.id)) : null);
     const stats = active?.stats;
     if (stats && activity.phase === "uploading") {
       const metrics = node("div", null, "activity-metrics");
-      for (const [label, value] of [["当前批次传输计数", bytes(stats.bytes)], ["当前速率", `${bytes(stats.speed)}/s`], ["本批完成文件", count(stats.transfers)]]) {
+      for (const [label, value] of [["当前批次传输计数", bytes(stats.bytes)], ["当前速率", stats.speed == null ? "—" : `${bytes(stats.speed)}/s`], ["本批完成文件", count(stats.transfers)]]) {
         const item = node("div", label); item.append(node("strong", value)); metrics.append(item);
       }
       content.push(metrics);
@@ -189,6 +203,7 @@ function renderActivity(data) {
     const reports = Object.entries(data.ledger?.destinations || {});
     const stopped = reports.filter(([, report]) => report.retry_stopped || report.retry_destination?.state === "stopped");
     const blocked = reports.filter(([, report]) => report.blocked);
+    const waiting = reports.filter(([, report]) => report.retry_waiting || report.retry_destination?.state === "waiting");
     if (stopped.length) {
       tone = "bad";
       const total = stopped.reduce((sum, [, report]) => sum + Number(report.retry_stopped || 0), 0);
@@ -196,11 +211,16 @@ function renderActivity(data) {
         routeLink("查看受影响目的地", stopped.length === 1 ? destinationHref(stopped[0][0]) : "#destinations"));
     } else if (last && runStatus(last)[1] === "bad") {
       tone = runStatus(last)[1];
-      describe(`最近备份：${runStatus(last)[0]}`, "查看本次运行的原因和建议，再决定下一步。", routeLink("查看运行详情", runHref(last.id)));
+      describe(`最近备份${runStatus(last)[0]}`, "打开运行详情核对错误和受影响的文件", routeLink("查看运行详情", runHref(last.id)));
     } else if (blocked.length) {
       tone = "wait";
       describe(`${count(blocked.length)} 个目的地待验证或接管`, "先完成映射验证和接管，再由计划任务备份。",
         routeLink("查看目的地", blocked.length === 1 ? destinationHref(blocked[0][0]) : "#destinations"));
+    } else if (waiting.length) {
+      tone = "wait";
+      const retries = waiting.map(([, report]) => report.next_retry_at).filter(Number.isFinite);
+      describe(`${count(waiting.length)} 个目的地有待重试项`, retries.length ? `最早可重试于 ${date(Math.min(...retries))}` : "可在目的地详情中查看重试原因",
+        routeLink("查看待重试目的地", waiting.length === 1 ? destinationHref(waiting[0][0]) : "#destinations"));
     } else if (last?.status === "budget_exhausted") {
       tone = "wait";
       describe("最近备份达到预算", "本次任务按预算停止，剩余文件留待后续任务处理。", routeLink("查看运行详情", runHref(last.id)));
@@ -208,13 +228,13 @@ function renderActivity(data) {
       tone = "wait";
       describe("最近备份部分完成", "本次任务完成了部分工作，剩余项目会在后续任务中继续处理。", routeLink("查看运行详情", runHref(last.id)));
     } else {
-      describe("当前没有任务运行", last ? "下一次备份由 NAS 的计划任务启动。" : "尚无备份记录。请在 NAS 上初始化并接管，之后运行结果会显示在这里。",
+      describe("当前空闲", last ? "下一次备份由 NAS 计划任务启动" : "尚无备份记录。NAS 执行备份后，可在这里查看结果。",
         last ? routeLink("查看最近备份", runHref(last.id)) : null);
     }
   }
   panel.className = `activity ${tone}`.trimEnd();
   if (nextAction) content.push(nextAction);
-  replaceStable($('activity-content'), ...content);
+  replaceStable($('activity-body'), ...content);
 }
 
 function destinationStatus(data, report) {
@@ -223,12 +243,13 @@ function destinationStatus(data, report) {
   if (report.blocked) return ["待验证 / 接管", "wait"];
   if (report.retry_stopped || report.retry_destination?.state === "stopped") return ["重试已停止", "bad"];
   if (report.retry_waiting || report.retry_destination?.state === "waiting") return ["等待重试", "wait"];
-  if (report.pending) return ["有待传文件", "info"];
+  if (report.pending == null) return ["尚无统计", ""];
+  if (report.pending) return ["有待传文件", ""];
   return ["账本无待传", "ok"];
 }
 
 function ledgerTime(data) {
-  return data.ledger_at ? `${data.stale || state.statusFailed ? "上次账本统计" : "账本统计于"} ${date(data.ledger_at)}` : "等待首次账本统计";
+  return data.ledger_at ? `${data.stale || state.statusFailed ? "上次账本统计" : "账本统计于"} ${date(data.ledger_at)}` : "暂无账本统计";
 }
 
 function showDestinationPlaceholder(message) {
@@ -276,23 +297,29 @@ function renderDestinationPage() {
   const selected = name ? data.destinations.find(dest => dest.name === name) : null;
   if (name && !selected) {
     const empty = node("div", null, "empty");
-    empty.append(node("p", "目的地不存在，可能已在 NAS 上更改。"), routeLink("返回目的地列表", "#destinations"));
+    empty.append(node("p", "找不到此目的地，请在目的地列表核对名称"), routeLink("查看目的地列表", "#destinations"));
     replaceStable(target, empty);
     return;
   }
-  const list = node("div", null, "destination-list");
+  if (!data.destinations.length) {
+    replaceStable(target, node("p", "尚无目的地，请先在 NAS 配置备份目的地", "empty"));
+    return;
+  }
+  const list = node("div", null, selected ? "destination-list single" : "destination-list");
   for (const dest of selected ? [selected] : data.destinations) {
     const report = data.ledger?.destinations[dest.name], card = node("article", null, "destination-card");
     const heading = node("div", null, "destination-heading");
-    heading.append(node("h2", dest.name), tag(...destinationStatus(data, report)));
+    heading.append(node("h2", selected ? "账本状态" : dest.name), tag(...destinationStatus(data, report)));
     if (data.rotation.scheduled_destination === dest.name) heading.append(tag("今日目标", "info"));
-    card.append(heading);
-    if (report?.retry_destination?.reason) card.append(node("p", reasonText(report.retry_destination.reason), "muted"));
-    if (report?.next_retry_at) card.append(node("p", `可重试于 ${date(report.next_retry_at)}`, "muted"));
-    const metrics = node("div", null, "destination-metrics run-metrics");
+    const identity = node("div");
+    identity.append(heading);
+    if (report?.retry_destination?.reason) identity.append(node("p", reasonText(report.retry_destination.reason), "muted"));
+    if (report?.next_retry_at) identity.append(node("p", `可重试于 ${date(report.next_retry_at)}`, "muted"));
+    card.append(identity);
+    const metrics = node("dl", null, "destination-metrics");
     for (const [label, key] of [["已备份", "ok"], ["待传", "pending"], ["等待重试", "retry_waiting"], ["停止重试", "retry_stopped"], ...(selected ? [["待删远端", "deletable"], ["已删除", "deleted"]] : [])]) {
-      const metric = node("div", null, "run-metric");
-      metric.append(node("span", label), node("strong", count(report?.[key])));
+      const metric = node("div");
+      metric.append(node("dt", label), node("dd", count(report?.[key])));
       metrics.append(metric);
     }
     card.append(metrics);
@@ -325,7 +352,7 @@ function renderDestinationPage() {
     }
     list.append(card);
   }
-  replaceStable(target, ...(selected ? [routeLink("返回目的地列表", "#destinations")] : []), node("p", ledgerTime(data), "muted small"), list);
+  replaceStable(target, node("p", ledgerTime(data), "muted small"), list);
 }
 
 const deletionPolicyEndpoint = "/api/config/deletion-policy";
@@ -380,6 +407,11 @@ function updatePolicyControls() {
     : view?.preview ? `当前账本中有 ${count(view.preview.count)} 个删除候选文件。` : "当前没有可供确认的候选预览。";
   $('policy-confirm-field').hidden = !enabling || !previewReady || readonly;
   confirmation.readOnly = loading || saving;
+  if (!enabling || confirmation.value === editor.destination || !confirmation.value) {
+    confirmation.removeAttribute("aria-invalid");
+    $('policy-confirm-error').hidden = true;
+  }
+  $('policy-save').hidden = readonly;
   $('policy-save').disabled = blocked || selection === view.policy || (enabling && (!previewReady || confirmation.value !== editor.destination));
   $('policy-save').classList.toggle("policy-danger", enabling);
   $('policy-save').textContent = enabling ? "保存镜像删除策略" : "保存策略";
@@ -491,39 +523,42 @@ async function saveDeletionPolicy(event) {
 const runDestinations = run => [...new Set([...Object.keys(run.destinations || {}), ...(run.activity?.destinations || [])])];
 
 function renderRuns(target, runs) {
+  const recent = target === $('recent-runs');
   if (!runs.length) {
-    let message, reset;
+    let message;
     if (!state.snapshot) message = state.statusFailed ? "无法读取运行记录，请刷新状态。" : "正在读取运行记录…";
-    else if (target.id === "recent-runs") message = "还没有备份记录。NAS 执行备份后，结果会显示在这里。";
+    else if (recent) message = "还没有备份记录。NAS 执行备份后，结果会显示在这里。";
     else if (!state.snapshot.history.length) message = "还没有运行记录。NAS 执行任务后，结果会显示在这里。";
-    else {
-      message = "没有符合条件的运行记录。请调整筛选条件。";
-      reset = routeLink("清除筛选", "#history");
-    }
-    const empty = node("div", null, "empty");
-    empty.append(node("p", message));
-    if (reset) empty.append(reset);
-    replaceStable(target, empty);
+    else message = "没有符合条件的记录，可调整或清除筛选";
+    replaceStable(target, node("p", message, "empty"));
     return;
   }
   replaceStable(target, ...runs.map(run => {
     const [label, cls] = runStatus(run);
     const row = routeLink("", runHref(run.id), "run-row", `run:${run.id}`);
     const info = node("div", null, "run-info");
-    info.append(node("strong", commandNames[run.command] || run.command || "任务"), node("small", date(run.started_at)));
-    const dests = Object.entries(run.destinations || {}), names = runDestinations(run).join("、") || "—";
-    const uploaded = dests.reduce((n, [, d]) => n + (d.uploaded || 0), 0);
-    const failed = dests.reduce((n, [, d]) => n + (d.failed || 0), 0);
-    const deleted = dests.reduce((n, [, d]) => n + (d.deleted || 0), 0);
-    const detail = node("div", names, "run-count value");
-    detail.append(node("small", `上传 ${count(uploaded)} 个文件${failed ? ` · 失败 ${count(failed)}` : ""}${deleted ? ` · 删除 ${count(deleted)}` : ""}`));
-    const transfer = node("div", bytes(dests.reduce((n, [, d]) => n + (d.bytes || 0), 0)), "run-transfer value"); transfer.append(node("small", run.elapsed != null ? `${Math.round(run.elapsed)} 秒` : "尚无结束摘要"));
-    row.setAttribute("aria-label", `${commandNames[run.command] || run.command || "任务"}，${label}，开始于 ${date(run.started_at)}。打开运行详情`);
-    const icon = node("span", cls === "ok" ? "✓" : cls === "info" ? "…" : "!", `run-icon ${cls}`);
-    icon.setAttribute("aria-hidden", "true");
-    const summary = node("div", null, "run-summary");
-    summary.append(detail, transfer);
-    row.append(icon, info, summary, tag(label, cls));
+    const command = commandNames[run.command] || run.command || "任务";
+    const names = runDestinations(run).join("、");
+    const reports = run.complete ? Object.values(run.destinations || {}) : [];
+    const uploaded = reportedTotal(reports, "uploaded");
+    const when = date(run.started_at);
+    info.append(node("strong", recent && names ? names : command), node("small", recent && uploaded !== null ? `${when} · 上传 ${count(uploaded)} 个` : when));
+    row.append(info);
+    if (!recent) {
+      const failed = reportedTotal(reports, "failed"), deleted = reportedTotal(reports, "deleted");
+      const counts = [];
+      if (uploaded !== null) counts.push(`上传 ${count(uploaded)} 个文件`);
+      if (failed) counts.push(`失败 ${count(failed)}`);
+      if (deleted) counts.push(`删除 ${count(deleted)}`);
+      const detail = node("div", names || "—", "value");
+      if (counts.length) detail.append(node("small", counts.join(" · ")));
+      const transfer = node("div", bytes(reportedTotal(reports, "bytes")), "value");
+      transfer.append(node("small", run.elapsed != null ? `耗时 ${Math.round(run.elapsed)} 秒` : run.complete ? "耗时未记录" : "尚无结束摘要"));
+      const summary = node("div", null, "run-summary");
+      summary.append(detail, transfer);
+      row.append(summary);
+    }
+    row.append(tag(label, cls));
     return row;
   }));
 }
@@ -547,16 +582,21 @@ function renderHistory() {
   filterOptions($('history-destination'), [...destinations].map(name => [name, name]), filters.destination, "全部目的地");
   filterOptions($('history-command'), Object.entries(commandNames), filters.command, "全部任务类型");
   $('history-filter').value = filters.result;
-  renderRuns($('all-runs'), runs.filter(run => {
+  const matches = runs.filter(run => {
     if (filters.destination !== "all" && !runDestinations(run).includes(filters.destination)) return false;
     if (filters.command !== "all" && run.command !== filters.command) return false;
-    if (filters.result === "attention") return runStatus(run)[1] === "bad";
+    if (filters.result === "attention") return runStatus(run)[1] === "bad" || run.severity === "warning";
     if (filters.result === "partial") return run.outcome === "partial";
     if (filters.result === "noop") return run.outcome === "skipped";
-    if (filters.result === "ok" && run.outcome) return run.outcome === "success" || run.outcome === "skipped";
+    if (filters.result === "ok") return runStatus(run)[0] === "已完成";
     if (filters.result === "running") return isCurrent(run);
     return filters.result === "all" || run.status === filters.result;
-  }));
+  });
+  const filtered = Object.values(filters).some(value => value !== "all");
+  $('clear-filters').hidden = !filtered;
+  const caption = !data ? "" : filtered ? `筛选结果 ${count(matches.length)} / ${count(runs.length)} 条` : `共 ${count(runs.length)} 条记录`;
+  if ($('history-count').textContent !== caption) $('history-count').textContent = caption;
+  renderRuns($('all-runs'), matches);
   renderRuns($('recent-runs'), runs.filter(run => run.command === "run").slice(0, 4));
 }
 const runMetricLabels = {
@@ -620,94 +660,103 @@ function appendSourceSummary(container, sources) {
 function renderRunDetails(detail) {
   const body = $('run-detail'), summary = detail.summary, activity = detail.activity;
   const command = summary.command || activity.command;
-  $('detail-title').textContent = `${commandNames[command] || command || "任务"} · ${date(summary.started_at || activity.started_at)}`;
+  setPageTitle(commandNames[command] || command || "运行详情");
+  $('page-subtitle').textContent = `开始于 ${date(summary.started_at || activity.started_at)}`;
   body.replaceChildren();
   const result = node("section", null, "run-result");
-  result.append(node("h3", "结果与建议"));
+  result.append(node("h2", "运行结果"));
   const current = state.snapshot?.busy && state.snapshot.current?.id === detail.id;
   const status = summary.status || (current ? "running" : "");
-  const label = summary.outcome ? runStatus({...summary, complete: true})[0] : resultNames[status] || "无结束摘要";
+  const complete = !!(summary.status || summary.outcome);
+  const [label, tone] = complete ? runStatus({...summary, complete: true}) : current ? ["正在运行", "info"]
+    : state.snapshot ? ["未正常结束", "bad"] : ["尚无结束摘要", ""];
   const nextSteps = {
     budget_exhausted: "本次达到预算，未处理的文件留待后续任务。",
     paused: "核对受影响的源目录和变更报告，再从 NAS 决定是否批准。",
     failed: "查看下方目的地的错误明细，先处理失败原因。",
     interrupted: "检查 NAS 上的任务日志，确认中断原因。",
-    running: "任务尚未结束，最新阶段可在总览查看。"
+    running: "任务尚未结束，可在总览查看当前阶段"
   };
-    const results = node("div", null, "detail-grid");
-    for (const [name, value] of [["结果", label], ["退出码", summary.exit_code ?? "—"], ["运行时长", summary.elapsed == null ? "—" : `${Math.round(summary.elapsed)} 秒`], ["运行编号", summary.run_id || detail.id]]) {
-      const item = node("div"); item.append(node("span", name), node("strong", value)); results.append(item);
-    }
-    result.append(results);
-    if (nextSteps[status]) result.append(node("p", nextSteps[status]));
-    if (summary.status === "budget_exhausted" && ["warning", "error"].includes(summary.severity)) {
-      result.append(node("p", "本次同时有未解决错误，请查看下方失败和重试明细。", "notice"));
-    }
-    if (summary.exit_policy && summary.exit_policy !== "native") {
-      const policies = {off: "关闭", failure: "仅失败", issues: "包含所有未完成项"};
-      result.append(node("p", `调度通知策略为${policies[summary.exit_policy] || summary.exit_policy}，调度退出码为 ${summary.process_exit_code}。`, "small muted"));
-    }
-    for (const message of [summary.error, ...(summary.warnings || []), ...(summary.change_guard?.reasons || [])].filter(Boolean)) {
-      result.append(node("p", message, "notice"));
-    }
-    body.append(result);
+  const results = node("dl", null, "detail-grid");
+  const outcome = outcomeNames[summary.outcome];
+  const statusText = outcome && outcome !== label ? `${label} · ${outcome}` : label;
+  for (const [name, value] of [["结果", tag(statusText, tone)], ["退出码", summary.exit_code ?? "—"], ["运行时长", summary.elapsed == null ? "—" : `${Math.round(summary.elapsed)} 秒`], ["运行编号", node("code", summary.run_id || detail.id)]]) {
+    const item = node("div"), description = node("dd");
+    description.append(value);
+    item.append(node("dt", name), description); results.append(item);
+  }
+  result.append(results);
+  if (nextSteps[status]) result.append(node("p", nextSteps[status]));
+  if (summary.status === "budget_exhausted" && ["warning", "error"].includes(summary.severity)) {
+    result.append(node("p", "本次同时有未解决错误，请查看下方失败和重试明细。", "notice"));
+  }
+  if (summary.exit_policy && summary.exit_policy !== "native") {
+    const policies = {off: "关闭", failure: "仅失败", issues: "包含所有未完成项"};
+    result.append(node("p", `调度通知策略为${policies[summary.exit_policy] || summary.exit_policy}，调度退出码为 ${summary.process_exit_code}。`, "small muted"));
+  }
+  for (const message of [summary.error, ...(summary.warnings || []), ...(summary.change_guard?.reasons || [])].filter(Boolean)) {
+    result.append(node("p", message, "notice"));
+  }
+  body.append(result);
 
-    const overview = node("section", null, "run-section");
-    const grid = runMetricGrid(summary), selected = summary.rotation?.selected_destinations || activity.destinations;
-    if (grid.childElementCount || selected?.length) {
-      overview.append(node("h3", "运行摘要"), grid);
-      if (selected?.length) overview.append(node("p", `本次目的地：${selected.join("、")}`, "small muted"));
-      body.append(overview);
-    }
+  const overview = node("section", null, "run-section");
+  const grid = runMetricGrid(summary), selected = summary.rotation?.selected_destinations || activity.destinations;
+  if (grid.childElementCount || selected?.length) {
+    overview.append(node("h2", "运行摘要"), grid);
+    if (selected?.length) overview.append(node("p", `本次目的地：${selected.join("、")}`, "small muted"));
+    body.append(overview);
+  }
 
-    if (Object.keys(summary.sources || {}).length) {
-      const scan = node("section", null, "run-section");
-      scan.append(node("h3", "扫描明细"));
-      appendSourceSummary(scan, summary.sources);
-      body.append(scan);
-    }
+  if (Object.keys(summary.sources || {}).length) {
+    const scan = node("section", null, "run-section");
+    scan.append(node("h2", "扫描明细"));
+    appendSourceSummary(scan, summary.sources);
+    body.append(scan);
+  }
 
-    for (const [name, dest] of Object.entries(summary.destinations || {})) {
-      const card = node("section", null, "run-dest");
-      const head = node("div", null, "run-dest-head");
-      const heading = node("h3");
-      heading.append(routeLink(name, destinationHref(name)));
-      head.append(heading);
-      if (dest.blocked) head.append(tag("已阻止", "bad"));
-      if (dest.paused) head.append(tag("保护暂停", "bad"));
-      if (dest.budget_exhausted) head.append(tag("达到预算", "wait"));
-      if (dest.retry_destination?.state && dest.retry_destination.state !== "ready") head.append(tag(`重试 ${dest.retry_destination.state}`, "wait"));
-      card.append(head, runMetricGrid(dest));
-      if (dest.next_retry_at) card.append(node("p", `下次重试：${date(dest.next_retry_at)}`, "small muted"));
-      if (Object.keys(dest.sources || {}).length) {
-        card.append(node("h4", "按源明细"));
-        appendSourceSummary(card, dest.sources);
-      }
-      if (Array.isArray(dest.errors) && dest.errors.length) {
-        const details = node("details", null, "run-errors");
-        details.append(node("summary", `错误明细（${dest.errors.length}）`));
-        const list = node("ul");
-        for (const message of dest.errors) list.append(node("li", String(message)));
-        details.append(list); card.append(details);
-      }
-      if (Array.isArray(dest.retry_files) && dest.retry_files.length) {
-        const details = node("details", null, "run-details");
-        details.append(node("summary", `重试明细（${dest.retry_files.length}）`));
-        const list = node("ul");
-        for (const row of dest.retry_files) list.append(node("li", `${row.path || "—"} · ${row.state || "—"} · 尝试 ${row.attempts ?? "—"} · ${row.reason || "—"}`));
-        details.append(list); card.append(details);
-      }
-      body.append(card);
+  for (const [name, dest] of Object.entries(summary.destinations || {})) {
+    const card = node("section", null, "run-dest");
+    const head = node("div", null, "run-dest-head");
+    const heading = node("h2");
+    heading.append(routeLink(name, destinationHref(name)));
+    head.append(heading);
+    if (dest.blocked) head.append(tag("已阻止", "bad"));
+    if (dest.paused) head.append(tag("保护暂停", "bad"));
+    if (dest.budget_exhausted) head.append(tag("达到预算", "wait"));
+    if (dest.retry_destination?.state === "waiting") head.append(tag("等待重试", "wait"));
+    if (dest.retry_destination?.state === "stopped") head.append(tag("重试已停止", "bad"));
+    card.append(head, runMetricGrid(dest));
+    if (dest.next_retry_at) card.append(node("p", `下次重试：${date(dest.next_retry_at)}`, "small muted"));
+    if (Object.keys(dest.sources || {}).length) {
+      card.append(node("h3", "按源明细"));
+      appendSourceSummary(card, dest.sources);
     }
+    if (Array.isArray(dest.errors) && dest.errors.length) {
+      const details = node("details", null, "run-errors");
+      details.append(node("summary", `错误明细（${dest.errors.length}）`));
+      const list = node("ul");
+      for (const message of dest.errors) list.append(node("li", String(message)));
+      details.append(list); card.append(details);
+    }
+    if (Array.isArray(dest.retry_files) && dest.retry_files.length) {
+      const details = node("details", null, "run-details");
+      details.append(node("summary", `重试明细（${dest.retry_files.length}）`));
+      const list = node("ul");
+      for (const row of dest.retry_files) list.append(node("li", `${row.path || "—"} · ${row.state || "—"} · 尝试 ${row.attempts ?? "—"} · ${row.reason || "—"}`));
+      details.append(list); card.append(details);
+    }
+    body.append(card);
+  }
 
-    if (Object.keys(summary.change_guard?.sources || {}).length) {
-      const guard = node("section", null, "run-section");
-      guard.append(node("h3", "异常变更保护"));
-      appendSourceSummary(guard, summary.change_guard.sources);
-      body.append(guard);
-    }
+  if (Object.keys(summary.change_guard?.sources || {}).length) {
+    const guard = node("section", null, "run-section");
+    guard.append(node("h2", "异常变更保护"));
+    appendSourceSummary(guard, summary.change_guard.sources);
+    body.append(guard);
+  }
   const section = node("section", null, "run-section run-events");
-  const note = node("p", "", "muted small"), events = node("div", null, "run-event-list");
+  const note = node("p", "", "muted small"), events = node("ol", null, "run-event-list");
+  note.tabIndex = -1;
   note.setAttribute("role", "status");
   const pager = node("div", null, "event-pager");
   const newer = node("button", "较新"), older = node("button", "更早");
@@ -718,25 +767,26 @@ function renderRunDetails(detail) {
     });
   }
   pager.append(newer, older);
-  section.append(node("h3", "文件事件"), note, pager, events);
+  section.append(node("h2", "文件事件"), note, pager, events);
   body.append(section);
-  state.runView = {id: detail.id, page: 1, section, note, pager, events, newer, older};
+  state.runView = {id: detail.id, page: 1, summary, complete, current, section, note, pager, events, newer, older};
 }
 
 function renderRunEvents(detail) {
   const view = state.runView;
   view.page = detail.event_page;
-  view.note.textContent = `共 ${count(detail.event_total)} 条 · 第 ${detail.event_page} / ${detail.event_pages} 页${detail.event_truncated ? " · 早期事件已截断" : ""}`;
+  const caption = `共 ${count(detail.event_total)} 条 · 第 ${detail.event_page} / ${detail.event_pages} 页${detail.event_truncated ? " · 早期事件已截断" : ""}`;
+  if (view.note.textContent !== caption) view.note.textContent = caption;
   view.pager.hidden = detail.event_pages <= 1;
   view.newer.setAttribute("aria-disabled", String(!detail.event_has_newer));
   view.older.setAttribute("aria-disabled", String(!detail.event_has_older));
   const entries = detail.events.map(event => {
-    const item = node("div", null, "event");
-    item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("span", ` ${event.path}`), node("small", date(event.time)));
+    const item = node("li", null, "event");
+    item.append(tag(reasonText(event.message), event.kind === "error" ? "bad" : "ok"), node("code", event.path), node("small", date(event.time)));
     return item;
   });
-  if (!entries.length) entries.push(node("p", "没有可显示的文件事件，任务可能还未上传文件。", "empty"));
-  view.events.replaceChildren(...entries);
+  if (!entries.length) entries.push(node("li", "本次运行尚无文件事件", "empty"));
+  replaceStable(view.events, ...entries);
 }
 
 async function loadRun(id, page) {
@@ -744,7 +794,8 @@ async function loadRun(id, page) {
   const sameRun = state.runView?.id === id, body = $('run-detail');
   if (!sameRun) {
     state.runView = null;
-    $('detail-title').textContent = "正在读取运行记录…";
+    setPageTitle("运行详情");
+    $('page-subtitle').textContent = "正在读取运行记录…";
     body.replaceChildren();
   }
   const busy = state.runView?.section || body;
@@ -752,16 +803,24 @@ async function loadRun(id, page) {
   try {
     const detail = await api(`/api/runs/${encodeURIComponent(id)}?event_page=${page}`);
     if (request !== state.runRequest || epoch !== state.authEpoch) return;
-    if (!state.runView) renderRunDetails(detail);
+    const prev = state.runView;
+    const pagerFocus = prev && ["newer", "older"].find(key => document.activeElement === prev[key]);
+    const current = state.snapshot?.busy && state.snapshot.current?.id === detail.id;
+    if (!prev || !sameValue(prev.summary, detail.summary) || (!prev.complete && current !== prev.current)) renderRunDetails(detail);
     renderRunEvents(detail);
+    if (pagerFocus && state.runView !== prev) (state.runView.pager.hidden ? state.runView.note : state.runView[pagerFocus]).focus({preventScroll: true});
+    if (page !== detail.event_page) {
+      history.replaceState(history.state, "", runHref(id, detail.event_page));
+      state.route.eventPage = detail.event_page;
+    }
   } catch (error) {
     if (request !== state.runRequest || epoch !== state.authEpoch) return;
     if (state.runView) {
       state.runView.note.textContent = `${error.message} 当前事件未更新。`;
-      history.replaceState(null, "", runHref(id, state.runView.page));
+      history.replaceState(history.state, "", runHref(id, state.runView.page));
       state.route.eventPage = state.runView.page;
     } else {
-      $('detail-title').textContent = "无法读取运行记录";
+      $('page-subtitle').textContent = "无法读取运行记录";
       const retry = node("button", "重新读取");
       retry.type = "button";
       retry.onclick = () => loadRun(id, page);
@@ -787,11 +846,17 @@ function schedule() {
   state.timer = setTimeout(refresh, seconds * 1000);
 }
 
-async function refresh() {
+function setRefreshing(busy) {
+  const button = $('refresh');
+  button.setAttribute("aria-busy", String(busy));
+  button.lastElementChild.textContent = busy ? "刷新中…" : "刷新状态";
+}
+
+async function refresh(manual = false) {
   if (state.fetching || !state.authenticated || document.hidden) {schedule(); return;}
   const epoch = state.authEpoch, base = state.config;
   state.fetching = true;
-  $('refresh').setAttribute("aria-busy", "true");
+  setRefreshing(true);
   try {
     const data = await api('/api/status');
     if (epoch !== state.authEpoch) return;
@@ -803,31 +868,34 @@ async function refresh() {
       state.refreshSeconds = seconds;
       refreshControl.options[0].textContent = `${seconds} 秒`;
     }
-    setServiceStatus("服务可用", "ok");
-    $('today').textContent = data.rotation.date || new Date(data.now * 1000).toLocaleDateString("zh-CN");
+    setServiceStatus(data.readonly ? "只读模式" : "已连接", "ok");
     renderMetrics(data); renderRotation(data); renderActivity(data); renderDestinations(data); renderHistory();
     if (state.route.page === "destinations") renderDestinationPage();
     if (data.note) notice(data.note);
     else if (data.stale && data.busy) notice("任务正在运行，账本统计保留上次结果；当前阶段和传输信息继续更新。");
     else if (data.stale && data.ledger_at) notice("账本有变化，当前仍显示上次统计。");
     else notice("");
-    $('updated').textContent = `状态读取于 ${date(data.now)}`;
+    $('updated').textContent = `上次刷新 ${date(data.now)}`;
     if (base && base === state.config && data.config_version && data.config_version !== base.version && !state.saving && !state.loadingConfig) {
       state.configStale = true;
       if (state.route.page === "settings" && !hasConfigDraft() && !state.review && !state.loadingReview) loadConfig();
     }
     updateSaveState();
+    if (state.route.page === "run" && (manual || (state.runView && !state.runView.complete))) {
+      await loadRun(state.route.id, state.route.eventPage);
+    }
   } catch (error) {
     if (epoch !== state.authEpoch) return;
     state.statusFailed = true;
     setServiceStatus(error.status ? "状态读取失败" : "连接失败", "bad");
-    notice(state.snapshot ? `${error.message} 保留上次状态，请稍后刷新。` : error.message);
+    notice(state.snapshot ? `${error.message} 当前显示 ${date(state.snapshot.now)} 的状态，请稍后刷新。` : error.message);
     if (state.snapshot) {
       $('ledger-time').textContent = ledgerTime(state.snapshot);
       $('updated').textContent = `上次成功读取 ${date(state.snapshot.now)}`;
     } else {
       $('activity').className = "activity wait";
-      replaceStable($('activity-content'), node("h3", "暂时无法读取任务状态", "hero-value"), node("p", "检查 NAS 服务和网络，再刷新状态。"));
+      $('activity-status').textContent = "暂时无法读取任务状态";
+      replaceStable($('activity-body'), node("p", "检查 NAS 服务和网络，再刷新状态"));
       $('today-destination').textContent = "未读取";
       $('today-note').textContent = "刷新状态后查看今日目的地。";
       for (const id of ["destinations", "pending", "retry", "last-run"]) $(`metric-${id}-note`).textContent = "状态未读取";
@@ -838,7 +906,7 @@ async function refresh() {
   } finally {
     if (epoch === state.authEpoch) {
       state.fetching = false;
-      $('refresh').setAttribute("aria-busy", "false");
+      setRefreshing(false);
       schedule();
     }
   }
@@ -895,11 +963,19 @@ function updateSaveState() {
   $('settings-form').setAttribute("aria-busy", state.saving ? "true" : "false");
   const unavailable = !config || saving || loadingConfig || loadingReview || state.policyEditor?.saving;
   const canWrite = !unavailable && !busy && !readonly;
+  const draft = hasConfigDraft();
+  const access = readonly ? "只读模式。要修改配置，请在 NAS 上使用可写模式启动控制台。"
+    : busy ? "任务正在运行。可以编辑草稿，任务结束后即可保存。" : "";
+  $('settings-access').hidden = !config || !access;
+  if ($('settings-access').textContent !== access) $('settings-access').textContent = access;
+  $('save-bar').classList.toggle("is-dirty", draft && !readonly);
   $('settings-form').querySelectorAll('fieldset').forEach(group => {group.disabled = saving || loadingConfig || !!readonly;});
   $('reload-config').disabled = saving || loadingConfig || loadingReview;
+  $('reload-config').textContent = draft ? "放弃草稿" : "重新载入";
   $('save-config').disabled = !canWrite || !dirty;
-  $('rollback-config').disabled = !canWrite || hasConfigDraft() || !config?.rollback_available;
-  $('rollback-config').title = config?.rollback_available ? "先核对要恢复的配置" : "没有可恢复的配置";
+  $('save-config').hidden = !!readonly;
+  $('rollback-config').hidden = !config?.rollback_available || !!readonly || draft;
+  $('rollback-config').disabled = !canWrite || draft || !config?.rollback_available;
   $('confirm-config-review').disabled = state.review?.merge ? unavailable || state.review.choices.some(choice => !choice.select.value) : !canWrite;
   $('cancel-config-review').disabled = saving;
   if ($('config-review').open && !saving && state.review && !state.review.merge) {
@@ -907,7 +983,7 @@ function updateSaveState() {
     $('confirm-config-review').textContent = state.configStale ? "核对最新配置" : state.review.rollback ? "恢复配置" : "保存配置";
   }
   const feedback = saving ? "正在处理配置…" : loadingConfig ? "正在读取配置…" : loadingReview ? "正在读取上一版本…"
-    : readonly ? "当前服务为只读模式" : state.configError ? state.configFeedback : busy ? "任务正在运行，结束后可刷新状态再保存"
+    : state.configError ? state.configFeedback : readonly ? "当前服务为只读模式" : busy && dirty ? "任务运行中，草稿尚未保存"
     : state.configStale ? (hasConfigDraft() ? "需要核对服务器上的配置。检查变更时会核对最新值并保留草稿。" : "配置已更新，可重新载入查看。")
     : state.configFeedback || (dirty ? "有未保存的修改" : hasConfigDraft() ? "填写的路径还未添加到草稿" : "没有未保存的修改");
   if ($('settings-state').textContent !== feedback) $('settings-state').textContent = feedback;
@@ -916,7 +992,8 @@ function updateSaveState() {
 }
 
 function markDirty(event) {
-  event?.target.removeAttribute("aria-invalid");
+  const input = event?.target;
+  if (input?.getAttribute("aria-invalid") === "true") showFieldError(input, fieldIssue(input));
   updateLimitFields();
   state.dirty = Object.keys(readConfigDraft(false)).length > 1 || !!$('settings-fields').querySelector('input[type=date]:invalid');
   setConfigFeedback("");
@@ -1025,7 +1102,7 @@ function destinationLimitEditor(config) {
       mode.addEventListener("change", event => {
         if (mode.value === "inherit") override = input.value;
         else input.value = override || $(`general-${key}`).value;
-        input.removeAttribute("aria-invalid");
+        showFieldError(input, "");
         markDirty(event);
       });
       input.addEventListener("input", markDirty);
@@ -1089,18 +1166,22 @@ function renderBlacklist() {
   }) : [node("li", "当前没有排除路径。", "empty")]));
 }
 
-function addBlacklistPath() {
-  if ($('blacklist-add').matches(":disabled")) return;
-  const input = $('blacklist-input'), path = input.value;
+function blacklistPathIssue(path) {
   if (!path.trim() || /[\u0000-\u001f\u007f\\]/.test(path) || /^[a-z]:\//i.test(path)
       || path.split("/").some(part => ["", ".", ".."].includes(part))) {
-    showBlacklistError("请输入源目录内的相对文件路径，使用 / 分隔，不要包含绝对路径、空段、. 或 ..。");
-  } else if (state.blacklist.includes(path)) {
-    showBlacklistError("此路径已在排除列表中。");
-  } else {
+    return "请输入源目录内的相对文件路径，使用 / 分隔，不要包含绝对路径、空段、. 或 ..。";
+  }
+  if (state.blacklist.includes(path)) return "此路径已在排除列表中";
+  return state.blacklist.length >= 900 ? "最多可保存 900 条排除路径。请先移除一条，再添加新路径。" : "";
+}
+
+function addBlacklistPath() {
+  if ($('blacklist-add').matches(":disabled")) return;
+  const input = $('blacklist-input'), path = input.value, issue = blacklistPathIssue(path);
+  showBlacklistError(issue);
+  if (!issue) {
     state.blacklist.push(path);
     input.value = "";
-    showBlacklistError("");
     renderBlacklist();
     markDirty();
   }
@@ -1140,12 +1221,14 @@ async function loadConfig() {
   if (state.saving || state.loadingConfig || state.loadingReview) return;
   if (hasConfigDraft() && !confirm("重新载入会丢弃当前未保存的修改。继续吗？")) return;
   const epoch = state.authEpoch;
+  const retryFocused = document.activeElement === $('settings-retry');
   state.loadingConfig = true;
   $('settings-retry').hidden = true;
   if (!state.config) {
     $('settings-form').hidden = true;
     $('settings-loading').hidden = false;
-    $('settings-loading').textContent = "正在读取配置…";
+    $('settings-loading').querySelector('.spinner').hidden = false;
+    $('settings-load-text').textContent = "正在读取配置…";
   }
   updateSaveState();
   try {
@@ -1154,11 +1237,15 @@ async function loadConfig() {
     state.configError = false;
     state.configFeedback = "";
     renderConfig(config);
+    if (retryFocused && state.route.page === "settings" && document.activeElement === document.body) {
+      $('settings-nav').querySelector('[aria-current="page"]').focus();
+    }
   } catch (error) {
     if (epoch !== state.authEpoch) return;
     if (state.config) setConfigFeedback(error.message, true);
     else {
-      $('settings-loading').textContent = error.message;
+      $('settings-loading').querySelector('.spinner').hidden = true;
+      $('settings-load-text').textContent = error.message;
       $('settings-retry').hidden = false;
     }
   } finally {
@@ -1179,18 +1266,18 @@ function renderConfigRules(config) {
       title.append(node("strong", source.name), node("div", source.root, "source-filter-root"));
       const excluded = Array.isArray(source.exclude) ? source.exclude : [];
       const included = Array.isArray(source.include) ? source.include : [];
-      header.append(title, tag(`${excluded.length} 条排除`, excluded.length ? "wait" : ""));
+      header.append(title);
       const rules = node("div", null, "source-filter-rules");
       const includeGroup = node("div", null, "source-filter-group");
       includeGroup.append(node("span", "包含规则", "source-filter-label"));
       const includeList = node("div", null, "rule-list");
-      if (included.length) includeList.append(...included.map(pattern => tag(pattern, "info")));
+      if (included.length) includeList.append(...included.map(pattern => node("code", pattern)));
       else includeList.append(node("span", "全部文件（未设置 include）", "source-filter-empty"));
       includeGroup.append(includeList);
       const excludeGroup = node("div", null, "source-filter-group");
       excludeGroup.append(node("span", "实际生效的排除规则", "source-filter-label"));
       const excludeList = node("div", null, "rule-list");
-      if (excluded.length) excludeList.append(...excluded.map(pattern => tag(pattern, "wait")));
+      if (excluded.length) excludeList.append(...excluded.map(pattern => node("code", pattern)));
       else excludeList.append(node("span", "无排除规则", "source-filter-empty"));
       excludeGroup.append(excludeList);
       rules.append(includeGroup, excludeGroup);
@@ -1215,13 +1302,13 @@ function renderEffectiveConfig(config) {
   const global = effective.general || {};
   const summary = node("div", null, "effective-global");
   summary.append(node("strong", "全局默认"));
-  for (const [key, label] of effectiveLabels) summary.append(node("span", `${label}：${global[key] ?? "—"}`, "effective-pill"));
+  for (const [key, label] of effectiveLabels) summary.append(node("span", `${label} ${global[key] ?? "—"}`));
   const grid = node("div", null, "effective-grid");
   for (const dest of effective.destinations || []) {
     const card = node("article", null, "effective-card");
     const head = node("div", null, "effective-head");
     head.append(node("strong", dest.name));
-    head.append(dest.overrides?.length ? tag("有目的地覆盖", "wait") : tag("继承全局", "ok"));
+    head.append(tag(dest.overrides?.length ? "有独立限额" : "继承全局"));
     card.append(head);
     for (const [key, label] of effectiveLabels) {
       const row = node("div", null, "effective-row");
@@ -1233,11 +1320,42 @@ function renderEffectiveConfig(config) {
   }
   $('effective-config').replaceChildren(summary, grid);
 }
+function fieldIssue(input) {
+  if (!input.validity || input.disabled) return "";
+  const {section, key, valueType} = input.dataset;
+  const raw = input.value.trim();
+  const required = input.required || (key === "start_date" && $(`${section}-enabled`).checked);
+  if (input.validity.badInput) return "请填写有效的值";
+  if (required && !raw) return input.closest(".limit-row") ? "请填写独立限额" : "请填写此项";
+  if (key === "tpslimit" && input.valueAsNumber <= 0) return "每秒请求数必须大于 0";
+  if (input.validity.valid) return "";
+  if (input.type === "number") return `请输入${input.max ? `${input.min} 至 ${input.max} 之间` : `大于等于 ${input.min}`}的${valueType === "integer" ? "整数" : "数字"}`;
+  return "请检查输入格式";
+}
+
+function showFieldError(input, message) {
+  if (input === $('blacklist-input')) { showBlacklistError(message); return; }
+  const field = input.closest(".field, .limit-row");
+  if (!field) return;
+  let error = field.querySelector(".field-error");
+  if (!message && !error) return;
+  if (!error) {
+    error = node("small", "", "field-error");
+    error.id = `${input.id || field.querySelector('[id]').id}-error`;
+    error.setAttribute("aria-live", "polite");
+    field.append(error);
+    const descriptions = [input.getAttribute("aria-describedby"), error.id].filter(Boolean);
+    input.setAttribute("aria-describedby", descriptions.join(" "));
+  }
+  if (error.textContent !== message) error.textContent = message;
+  error.hidden = !message;
+  if (message) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
 function validateField(input, group, message) {
-  input.setAttribute("aria-invalid", "true");
-  input.setAttribute("aria-errormessage", "settings-state");
-  const label = input.getAttribute("aria-label") || input.labels?.[0]?.textContent;
-  setConfigFeedback(label ? `${label} · ${message}` : message, true);
+  showFieldError(input, message);
+  setConfigFeedback("请检查标出的设置", true);
   input.closest("details")?.setAttribute("open", "");
   if (state.route.group !== group) {
     state.settingsFocus = input;
@@ -1254,8 +1372,7 @@ function limitText(raw, previous, key) {
 function readConfigDraft(check = true) {
   const blacklistInput = $('blacklist-input');
   if (check && blacklistInput.value !== "") {
-    const message = "请先添加此路径，或清空后再检查变更。";
-    showBlacklistError(message);
+    const message = blacklistPathIssue(blacklistInput.value) || "请先添加此路径，或清空后再检查变更";
     validateField(blacklistInput, "rules", message);
     return null;
   }
@@ -1264,11 +1381,9 @@ function readConfigDraft(check = true) {
   for (const input of $('settings-fields').querySelectorAll("[data-section]")) {
     const {section, key, valueType} = input.dataset;
     const raw = input.value.trim(), number = ["integer", "number"].includes(valueType);
-    const required = input.required || (key === "start_date" && $(`${section}-enabled`).checked);
-    if (check && (!input.validity.valid || (required && !raw) || (key === "tpslimit" && input.valueAsNumber <= 0))) {
-      const message = !raw ? "请填写有效的值。" : key === "tpslimit" ? "必须大于 0。"
-        : number ? `请输入${input.max ? `${input.min} 至 ${input.max} 之间` : `大于等于 ${input.min}`}的${valueType === "integer" ? "整数" : "数字"}。` : "请检查输入格式。";
-      validateField(input, settingsPanel(section), message);
+    const issue = check && fieldIssue(input);
+    if (issue) {
+      validateField(input, settingsPanel(section), issue);
       return null;
     }
     const previous = base[section][key];
@@ -1279,7 +1394,7 @@ function readConfigDraft(check = true) {
   for (const {name, key, mode, input} of state.limitFields) {
     const before = current.get(name)[key] ?? null;
     const raw = input.value.trim();
-    if (check && mode.value === "override" && !raw) {validateField(input, "general", "请填写独立限额。"); return null;}
+    if (check && mode.value === "override" && !raw) {validateField(input, "general", fieldIssue(input)); return null;}
     const value = mode.value === "override" ? (raw ? limitText(raw, before, key) : "") : null;
     if (!sameValue(value, before)) {
       if (!limits[name]) limits[name] = {};
@@ -1462,7 +1577,6 @@ function reconcileReview(review, latest) {
 
 function focusConfigError(error) {
   if (error.field === "general.blacklist") {
-    showBlacklistError(error.message);
     validateField($('blacklist-input'), "rules", error.message);
     return;
   }
@@ -1543,9 +1657,16 @@ function readRoute() {
   return {page: "overview"};
 }
 
+function setPageTitle(text) {
+  $('page-title').textContent = text;
+  document.title = `${text} · sync-scanner`;
+}
+
 function applyRoute(moveFocus = true) {
   if (!state.authenticated) return;
   const route = readRoute(), previous = state.route;
+  const clicked = state.linkOrigin;
+  state.linkOrigin = null;
   const {page} = route;
   state.route = route;
   updatePolicyControls();
@@ -1559,16 +1680,25 @@ function applyRoute(moveFocus = true) {
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  const titles = {
-    overview: ["备份总览", "查看备份进度、异常和今日目的地。"],
-    destinations: ["目的地", "查看各网盘的账本状态、重试队列和备份策略。"],
-    history: ["运行记录", "查看日志保留范围内最近 50 次运行。"],
-    run: ["运行详情", "核对本次任务的结果、原因和文件事件。"],
-    settings: ["设置", "管理备份策略。计划任务的执行时间仍由 NAS 管理。"]
-  };
-  $('page-title').textContent = titles[page][0];
-  $('page-subtitle').textContent = titles[page][1];
-  document.title = `${titles[page][0]} · sync-scanner`;
+  const titles = {overview: "备份总览", destinations: route.name || "目的地", history: "运行记录", run: "运行详情", settings: "设置"};
+  if (!sameRun) {
+    setPageTitle(titles[page]);
+    $('page-subtitle').textContent = page === "history" ? "显示已保留的最近 50 次运行"
+      : page === "settings" ? "配置在下一次备份时生效。执行时间由 NAS 计划任务管理。" : "";
+  }
+  $('updated').hidden = page !== "overview";
+  $('refresh-controls').hidden = page === "settings";
+  const back = $('back-link');
+  back.hidden = !(inRun || (page === "destinations" && route.name));
+  if (!back.hidden) {
+    const fromOverview = previous.page === "overview";
+    const fallback = fromOverview ? "#overview" : inRun ? historyHref(state.filters) : "#destinations";
+    route.origin = history.state?.origin || (sameRun && previous.origin) || (clicked?.target === location.hash ? clicked : null);
+    route.returnTo = route.origin?.page || history.state?.returnTo || (sameRun && previous.returnTo) || fallback;
+    history.replaceState({...history.state, origin: route.origin, returnTo: route.returnTo}, "");
+    back.href = route.returnTo;
+    back.lastElementChild.textContent = route.returnTo === "#overview" ? "返回总览" : inRun ? "返回运行记录" : "返回目的地列表";
+  }
   if (page === "destinations") renderDestinationPage();
   if (page === "history") {
     state.filters = {destination: route.params.get("destination") || "all", command: route.params.get("command") || "all",
@@ -1577,7 +1707,6 @@ function applyRoute(moveFocus = true) {
     renderHistory();
   }
   if (inRun) {
-    $('back-to-history').href = historyHref(state.filters);
     loadRun(route.id, route.eventPage);
   }
   if (page === "settings") {
@@ -1587,10 +1716,18 @@ function applyRoute(moveFocus = true) {
   if (state.settingsFocus && page === "settings") {
     state.settingsFocus.focus();
     state.settingsFocus = null;
-  } else if (moveFocus && !sameRun) {
-    const previousRow = previous.page === "run" && (page === "overview" || page === "history")
-      ? [...$(panels[page]).querySelectorAll(".run-row")].find(row => row.dataset.focusKey === `run:${previous.id}`) : null;
-    if (previousRow) previousRow.focus();
+  } else if (moveFocus && !sameRun && !(page === "settings" && previous.page === "settings" && document.activeElement.closest('#settings-nav'))) {
+    let previousKey;
+    if (previous.page === "run" && ["history", "overview"].includes(page)) previousKey = `run:${previous.id}`;
+    if (previous.name && (page === "overview" || (page === "destinations" && !route.name))) previousKey = destinationHref(previous.name);
+    const origin = previous.origin?.page === (location.hash || "#overview") ? previous.origin : null;
+    const container = origin && $(origin.container);
+    const opener = container && [...container.querySelectorAll('[data-focus-key]')].find(link => link.dataset.focusKey === origin.key);
+    const entry = previousKey && [...$(panels[page]).querySelectorAll("[data-focus-key]")].find(link => link.dataset.focusKey === previousKey);
+    if (opener) {
+      opener.focus({preventScroll: true});
+      window.scrollBy(0, opener.getBoundingClientRect().top - Math.min(origin.top, window.innerHeight - opener.offsetHeight));
+    } else if (entry) entry.focus();
     else {
       window.scrollTo(0, 0);
       $('page-title').focus({preventScroll: true});
@@ -1600,7 +1737,7 @@ function applyRoute(moveFocus = true) {
 
 function setServiceStatus(text, status = "") {
   const label = $('service-label');
-  label.textContent = text;
+  if (label.textContent !== text) label.textContent = text;
   label.parentElement.dataset.status = status;
 }
 
@@ -1613,10 +1750,10 @@ function activate(moveFocus = true) {
   setTokenVisibility(false);
   notice("");
   setServiceStatus("正在读取状态");
-  $('today').textContent = $('ledger-time').textContent = "";
+  $('ledger-time').textContent = "";
   $('updated').textContent = "尚未读取状态";
   $('today-destination').textContent = "正在读取…";
-  $('today-note').textContent = "根据 NAS 的轮换规则计算。";
+  $('today-note').textContent = "";
   for (const id of ["destinations", "pending", "retry", "last-run"]) {
     $(`metric-${id}`).textContent = "—";
     $(`metric-${id}-note`).textContent = "等待状态读取";
@@ -1624,7 +1761,8 @@ function activate(moveFocus = true) {
   $('rotation').replaceChildren();
   $('rotation-note').textContent = "";
   $('activity').className = "activity";
-  replaceStable($('activity-content'), node("h3", "正在读取任务状态…", "hero-value"));
+  $('activity-status').textContent = "正在读取任务状态…";
+  $('activity-body').replaceChildren();
   showDestinationPlaceholder("正在读取目的地状态…");
   renderRuns($('recent-runs'), []);
   $('settings-form').hidden = true;
@@ -1656,6 +1794,14 @@ async function checkSession(moveFocus = false) {
 }
 
 $('settings-form').noValidate = true;
+$('settings-form').addEventListener('focusout', event => {
+  const input = event.target;
+  if (input.matches('.field input, .limit-row input')) {
+    const issue = fieldIssue(input);
+    if (issue) showFieldError(input, issue);
+  }
+  if (input === $('blacklist-input') && input.value) showBlacklistError(blacklistPathIssue(input.value));
+});
 $('settings-form').addEventListener('submit', event => {
   event.preventDefault();
   if ($('save-config').disabled) return;
@@ -1668,6 +1814,7 @@ $('login-form').addEventListener('submit', async event => {
   if (button.disabled) return;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
+  button.textContent = "正在登录…";
   $('login-error').textContent = "";
   $('token').removeAttribute("aria-invalid");
   try {await api('/api/login', {token: $('token').value}); activate();}
@@ -1675,7 +1822,11 @@ $('login-form').addEventListener('submit', async event => {
     $('login-error').textContent = error.message;
     if (error.status === 401) $('token').setAttribute("aria-invalid", "true");
     $('token').focus();
-  } finally {button.disabled = false; button.setAttribute("aria-busy", "false");}
+  } finally {button.disabled = false; button.setAttribute("aria-busy", "false"); button.textContent = "登录";}
+});
+$('token').addEventListener('input', () => {
+  $('token').removeAttribute("aria-invalid");
+  $('login-error').textContent = "";
 });
 $('toggle-token').onclick = () => setTokenVisibility($('token').type === "password");
 $('boot-retry').onclick = () => checkSession(true);
@@ -1686,7 +1837,7 @@ $('logout').onclick = async () => {
   catch (error) {if (state.authenticated) notice(error.message);}
   finally {$('logout').disabled = false;}
 };
-$('refresh').onclick = refresh;
+$('refresh').onclick = () => refresh(true);
 try {restoreRefreshInterval(localStorage.getItem(refreshStorageKey));} catch (_) {}
 refreshControl.onchange = () => {
   schedule();
@@ -1700,6 +1851,14 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && state.authenticated && refreshControl.value !== "off") refresh();
 });
 document.querySelector('.skip-link').onclick = event => {event.preventDefault(); $('main-content').focus();};
+$('app').addEventListener('click', event => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const link = event.target.closest('a[data-focus-key]');
+  if (!link || !/^#(?:runs|destinations)\//.test(link.hash)) return;
+  if (!["overview", "history"].includes(state.route.page) && !(state.route.page === "destinations" && !state.route.name)) return;
+  state.linkOrigin = {target: link.hash, page: location.hash || "#overview", container: link.closest('[id]').id,
+    key: link.dataset.focusKey, top: link.getBoundingClientRect().top};
+});
 for (const [key, id] of [["result", "history-filter"], ["destination", "history-destination"], ["command", "history-command"]]) {
   $(id).onchange = () => {
     state.filters[key] = $(id).value;
@@ -1709,9 +1868,13 @@ for (const [key, id] of [["result", "history-filter"], ["destination", "history-
 }
 $('reload-config').onclick = $('settings-retry').onclick = loadConfig;
 $('blacklist-add').onclick = addBlacklistPath;
-$('blacklist-input').addEventListener("input", () => {showBlacklistError(""); updateSaveState();});
+$('blacklist-input').addEventListener("input", event => {
+  const input = event.target;
+  if (input.hasAttribute("aria-invalid")) showBlacklistError(input.value ? blacklistPathIssue(input.value) : "");
+  updateSaveState();
+});
 $('blacklist-input').addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.isComposing) {event.preventDefault(); addBlacklistPath();}
+  if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {event.preventDefault(); addBlacklistPath();}
 });
 $('policy-keep').onchange = $('policy-delete').onchange = event => {
   if (!state.policyEditor || !event.target.checked) return;
@@ -1720,6 +1883,13 @@ $('policy-keep').onchange = $('policy-delete').onchange = event => {
   updatePolicyControls();
 };
 $('policy-confirmation').oninput = updatePolicyControls;
+$('policy-confirmation').onblur = event => {
+  const input = event.target;
+  if (state.policyEditor && input.value && input.value !== state.policyEditor.destination) {
+    input.setAttribute("aria-invalid", "true");
+    $('policy-confirm-error').hidden = false;
+  }
+};
 $('policy-reload').onclick = loadDeletionPolicy;
 $('policy-cancel').onclick = () => $('deletion-policy-dialog').close();
 $('deletion-policy-form').onsubmit = saveDeletionPolicy;
@@ -1735,10 +1905,18 @@ $('deletion-policy-dialog').addEventListener("close", () => {
   updateSaveState();
 });
 $('rollback-config').onclick = prepareRollback;
-$('cancel-config-review').onclick = () => $('config-review').close();
+function dismissConfigReview() {
+  const opener = $(state.review?.rollback ? "rollback-config" : "save-config");
+  $('config-review').close();
+  (opener.disabled ? $('settings-state') : opener).focus({preventScroll: true});
+}
+$('cancel-config-review').onclick = dismissConfigReview;
 $('confirm-config-review').onclick = saveReview;
 $('config-review').addEventListener('close', () => {if (!$('config-review').open) state.review = null;});
-$('config-review').addEventListener('cancel', event => {if (state.saving) event.preventDefault();});
+$('config-review').addEventListener('cancel', event => {
+  event.preventDefault();
+  if (!state.saving) dismissConfigReview();
+});
 window.addEventListener('beforeunload', event => {if (hasConfigDraft()) {event.preventDefault(); event.returnValue = "";}});
 window.addEventListener('hashchange', () => applyRoute());
 checkSession();

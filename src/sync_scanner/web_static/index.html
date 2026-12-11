@@ -168,11 +168,17 @@
           <a href="#settings/rotation" data-settings-nav="rotation">轮换规则</a>
           <a href="#settings/protection" data-settings-nav="protection">重试与保护</a>
           <a href="#settings/rules" data-settings-nav="rules">文件规则</a>
+          <a href="#settings/deletion" data-settings-nav="deletion">删除策略</a>
         </nav>
         <p id="settings-access" class="notice" role="status" hidden></p>
         <p class="section-note muted" data-settings-panel="protection" hidden>调整重试或保护阈值后，已暂停的任务和已停止的重试仍须在 NAS 上处理</p>
         <div id="settings-loading" class="loading-state" role="status"><span class="spinner" aria-hidden="true"></span><span id="settings-load-text">正在读取配置…</span></div>
         <button type="button" id="settings-retry" hidden>重新读取配置</button>
+        <section class="section" data-settings-panel="deletion" aria-labelledby="policy-list-title" hidden>
+          <h2 id="policy-list-title">各目的地的删除策略</h2>
+          <p class="muted section-note">本地文件缺失时，各网盘按自己的策略保留远端副本，或删除符合条件的副本。</p>
+          <ul id="policy-list" class="policy-list" role="list"></ul>
+        </section>
         <form id="settings-form" hidden>
           <div id="settings-fields" class="settings-grid"></div>
           <section id="destination-limits" class="section destination-limits" data-settings-panel="general" aria-label="目的地传输覆盖"></section>
@@ -208,7 +214,7 @@
         </section>
         <section id="mapping-section" class="section mapping-section" data-settings-panel="rules" hidden>
           <div class="section-title"><h2>源目录与目的地映射</h2><span class="tag">只读</span></div>
-          <p class="muted section-note">修改映射或账号请在 NAS 上操作并核对接管结果。各网盘的删除策略在对应的目的地详情中管理。</p>
+          <p class="muted section-note">修改映射或账号请在 NAS 上操作并核对接管结果。远端副本的保留方式见<a href="#settings/deletion">删除策略</a>。</p>
           <div id="mappings"></div>
         </section>
       </section>

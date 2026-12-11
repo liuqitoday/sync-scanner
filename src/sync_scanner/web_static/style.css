@@ -241,7 +241,7 @@ main { padding-block: var(--space-8) var(--space-12) }
 .event { display: grid; grid-template-columns: minmax(7em, .65fr) minmax(0, 3fr) auto; align-items: baseline; gap: var(--space-1) var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
 .event .tag { justify-self: start }
 .event small { color: var(--muted); font-variant-numeric: tabular-nums }
-.destination-list { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface) }
+.destination-list, .policy-list { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface) }
 .destination-card { min-width: 0; padding: var(--space-6) }
 .destination-card + .destination-card { border-top: 1px solid var(--line) }
 .destination-list:not(.single) .destination-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr); align-items: center; gap: var(--space-6) }
@@ -258,6 +258,9 @@ main { padding-block: var(--space-8) var(--space-12) }
 .policy-heading h3 { min-width: 0; margin: 0; overflow-wrap: anywhere }
 .policy-heading :is(button, a) { margin-inline-start: auto; color: var(--accent) }
 .policy-summary .notice { margin: 5px 0 0 }
+.policy-list { margin: var(--space-3) 0 0; padding: 0; list-style: none }
+.policy-list li { padding: var(--space-1) var(--space-4); overflow-wrap: anywhere }
+.policy-list li + li { border-top: 1px solid var(--line) }
 
 .settings-nav { display: flex; flex-wrap: wrap; gap: 2px 17px; margin-bottom: 11px; border-bottom: 1px solid var(--line) }
 .settings-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 5px 3px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 620; text-decoration: none }
@@ -393,7 +396,7 @@ dialog::backdrop { background: rgba(24, 38, 57, .48) }
   .run-summary { grid-area: 2 / 1 / auto / -1 }
   .run-row > .tag { grid-area: 1 / 2; max-width: 9em }
   .run-row::after { grid-area: 1 / 3 }
-  .settings-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-bottom: var(--space-4) }
+  .settings-nav { gap: 0 var(--space-3); margin-bottom: var(--space-4) }
   .settings-nav a { justify-content: center; padding-inline: 0; font-size: var(--text-small) }
   .settings-grid fieldset { padding-inline: var(--space-4) }
   .field { column-gap: var(--space-2) }

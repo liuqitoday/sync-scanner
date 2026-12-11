@@ -24,7 +24,7 @@ const resultNames = {ok: "已完成", failed: "有未完成项", paused: "保护
 const outcomeNames = {success: "已完成", partial: "部分完成", failed: "失败", skipped: "无待办"};
 const reasonText = value => {const reasons = {"HTTP 401": "认证失败", "HTTP 403": "访问被拒绝", "HTTP 413": "文件超过服务限制", "HTTP 429": "网盘限制请求频率", "HTTP 507": "网盘存储空间不足", "HTTP 503": "服务暂时不可用", "HTTP 504": "网关超时"}; return reasons[value] ? `${reasons[value]}（${value}）` : value;};
 const panels = {overview: "overview-page", destinations: "destination-page", history: "history-page", run: "run-page", settings: "settings-page"};
-const settingsGroups = {general: "常用与传输", rotation: "轮换规则", protection: "重试与保护", rules: "文件规则"};
+const settingsGroups = {general: "常用与传输", rotation: "轮换规则", protection: "重试与保护", rules: "文件规则", deletion: "删除策略"};
 
 function routeLink(text, href, cls = "text-button", key = href) {
   const link = node("a", text, cls);
@@ -70,7 +70,7 @@ function signedOut(message = "") {
   clearTimeout(state.timer);
   if ($('config-review').open) $('config-review').close();
   if ($('deletion-policy-dialog').open) $('deletion-policy-dialog').close();
-  for (const id of ["activity-status", "activity-body", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-preview-examples"]) $(id).replaceChildren();
+  for (const id of ["activity-status", "activity-body", "destination-rows", "destination-content", "recent-runs", "all-runs", "run-detail", "settings-fields", "destination-limits", "config-review-body", "source-filters", "blacklist", "mappings", "effective-config", "policy-list", "policy-preview-examples"]) $(id).replaceChildren();
   $('boot').hidden = $('app').hidden = true;
   $('login').hidden = false;
   $('token').value = "";
@@ -309,7 +309,9 @@ function renderDestinationPage() {
   for (const dest of selected ? [selected] : data.destinations) {
     const report = data.ledger?.destinations[dest.name], card = node("article", null, "destination-card");
     const heading = node("div", null, "destination-heading");
-    heading.append(node("h2", selected ? "账本状态" : dest.name), tag(...destinationStatus(data, report)));
+    const title = node("h2", selected ? "账本状态" : null);
+    if (!selected) title.append(routeLink(dest.name, destinationHref(dest.name), "destination-link"));
+    heading.append(title, tag(...destinationStatus(data, report)));
     if (data.rotation.scheduled_destination === dest.name) heading.append(tag("今日目标", "info"));
     const identity = node("div");
     identity.append(heading);
@@ -345,28 +347,40 @@ function renderDestinationPage() {
       card.append(routeLink("查看此目的地的运行记录", historyHref({destination: dest.name, command: "all", result: "all"})));
     } else {
       const summary = node("div", null, "policy-summary policy-heading");
-      const details = routeLink("查看详情", destinationHref(dest.name));
-      details.setAttribute("aria-label", `查看详情：${dest.name}`);
-      summary.append(node("span", "删除策略", "muted"), deletionPolicyTag(dest.missing_policy), details);
+      summary.append(deletionPolicyTag(dest.missing_policy), deletionPolicyLink(dest, data.readonly));
       card.append(summary);
     }
     list.append(card);
   }
   replaceStable(target, node("p", ledgerTime(data), "muted small"), list);
+  if (selected && state.route.openPolicy) {
+    state.route.openPolicy = false;
+    history.replaceState(history.state, "", destinationHref(name));
+    openDeletionPolicy(name);
+  }
 }
 
 const deletionPolicyEndpoint = "/api/config/deletion-policy";
 const policyNames = {keep: "保留远端", delete: "镜像删除"};
+const policyAction = readonly => readonly ? "查看删除策略" : "修改删除策略";
 const viewingDestination = name => state.route.page === "destinations" && state.route.name === name;
 
 function deletionPolicyTag(policy) {
   return tag(policyNames[policy], policy === "delete" ? "wait" : "ok");
 }
 
+function deletionPolicyLink(destination, readonly) {
+  const action = policyAction(readonly);
+  const link = routeLink(action, `${destinationHref(destination.name)}?panel=deletion-policy`);
+  link.setAttribute("aria-label", `${action}：${destination.name}`);
+  link.setAttribute("aria-haspopup", "dialog");
+  return link;
+}
+
 function deletionPolicySection(destination, readonly) {
   const section = node("section", null, "policy-summary");
   const heading = node("div", null, "policy-heading");
-  const action = readonly ? "查看删除策略" : "修改删除策略", control = node("button", action);
+  const action = policyAction(readonly), control = node("button", action);
   control.type = "button";
   control.setAttribute("aria-label", `${action}：${destination.name}`);
   control.setAttribute("aria-haspopup", "dialog");
@@ -474,7 +488,7 @@ async function loadDeletionPolicy() {
 
 function openDeletionPolicy(destination) {
   const dialog = $('deletion-policy-dialog');
-  if (dialog.open) return;
+  if (dialog.open || !viewingDestination(destination)) return;
   state.policyEditor = {destination, view: null, selection: "keep", loading: false, saving: false, stale: false, error: ""};
   $('policy-destination').textContent = $('policy-confirm-name').textContent = destination;
   $('policy-current').textContent = $('policy-confirmation').value = "";
@@ -1130,6 +1144,7 @@ function updateLimitFields() {
 
 function applySettingsGroup() {
   const group = state.route.group || "general";
+  $('settings-form').hidden = !state.config || (group === "deletion" && !hasConfigDraft());
   $('settings-nav').querySelectorAll("[data-settings-nav]").forEach(link => {
     if (link.dataset.settingsNav === group) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -1210,10 +1225,15 @@ function renderConfig(config, draft = config) {
   }));
   destinationLimitEditor(draft);
   state.dirty = draft !== config && Object.keys(readConfigDraft(false)).length > 1;
+  const policies = config.destinations.map(dest => {
+    const row = node("li", null, "policy-heading");
+    row.append(node("strong", dest.name), deletionPolicyTag(dest.missing_policy), deletionPolicyLink(dest, config.readonly));
+    return row;
+  });
+  replaceStable($('policy-list'), ...(policies.length ? policies : [node("li", "尚无目的地，请先在 NAS 配置备份目的地", "empty")]));
   renderConfigRules(config);
   renderEffectiveConfig(config);
   $('settings-loading').hidden = $('settings-retry').hidden = true;
-  $('settings-form').hidden = false;
   applySettingsGroup();
 }
 
@@ -1650,7 +1670,8 @@ function readRoute() {
       const page = Number(params.get("event_page"));
       return {page: "run", id: decodeURIComponent(detail), eventPage: Number.isSafeInteger(page) && page > 0 ? page : 1};
     }
-    if (section === "destinations") return {page: section, name: detail ? decodeURIComponent(detail) : null};
+    if (section === "destinations") return {page: section, name: detail ? decodeURIComponent(detail) : null,
+      openPolicy: !!detail && params.get("panel") === "deletion-policy"};
   } catch (_) {return {page: "overview"};}
   if (section === "settings") return {page: section, group: Object.prototype.hasOwnProperty.call(settingsGroups, detail) ? detail : "general"};
   if (section === "history" && !detail) return {page: section, params};
@@ -1697,7 +1718,8 @@ function applyRoute(moveFocus = true) {
     route.returnTo = route.origin?.page || history.state?.returnTo || (sameRun && previous.returnTo) || fallback;
     history.replaceState({...history.state, origin: route.origin, returnTo: route.returnTo}, "");
     back.href = route.returnTo;
-    back.lastElementChild.textContent = route.returnTo === "#overview" ? "返回总览" : inRun ? "返回运行记录" : "返回目的地列表";
+    back.lastElementChild.textContent = route.returnTo === "#overview" ? "返回总览" : route.returnTo === "#settings/deletion" ? "返回删除策略"
+      : inRun ? "返回运行记录" : "返回目的地列表";
   }
   if (page === "destinations") renderDestinationPage();
   if (page === "history") {
@@ -1716,7 +1738,7 @@ function applyRoute(moveFocus = true) {
   if (state.settingsFocus && page === "settings") {
     state.settingsFocus.focus();
     state.settingsFocus = null;
-  } else if (moveFocus && !sameRun && !(page === "settings" && previous.page === "settings" && document.activeElement.closest('#settings-nav'))) {
+  } else if (moveFocus && !sameRun && !$('deletion-policy-dialog').open && !(page === "settings" && previous.page === "settings" && document.activeElement.closest('#settings-nav'))) {
     let previousKey;
     if (previous.page === "run" && ["history", "overview"].includes(page)) previousKey = `run:${previous.id}`;
     if (previous.name && (page === "overview" || (page === "destinations" && !route.name))) previousKey = destinationHref(previous.name);
@@ -1855,7 +1877,7 @@ $('app').addEventListener('click', event => {
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   const link = event.target.closest('a[data-focus-key]');
   if (!link || !/^#(?:runs|destinations)\//.test(link.hash)) return;
-  if (!["overview", "history"].includes(state.route.page) && !(state.route.page === "destinations" && !state.route.name)) return;
+  if (!["overview", "history", "settings"].includes(state.route.page) && !(state.route.page === "destinations" && !state.route.name)) return;
   state.linkOrigin = {target: link.hash, page: location.hash || "#overview", container: link.closest('[id]').id,
     key: link.dataset.focusKey, top: link.getBoundingClientRect().top};
 });
@@ -1901,7 +1923,7 @@ $('deletion-policy-dialog').addEventListener("close", () => {
   $('policy-confirmation').value = "";
   if (!state.authenticated || !editor) return;
   const opener = viewingDestination(editor.destination) ? $('destination-content').querySelector('[aria-controls="deletion-policy-dialog"]') : null;
-  (opener || $('page-title')).focus({preventScroll: true});
+  (opener || $('page-title')).focus();
   updateSaveState();
 });
 $('rollback-config').onclick = prepareRollback;

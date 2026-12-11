@@ -16,7 +16,7 @@ sha256sum -c SHA256SUMS
 
 首次安装时将解压目录中的 `src`、`scripts`、`docs`、`README.md` 和 `config.example.json` 复制到 `/volume1/backup/sync-scanner`，另建 `bin` 存放经发布 SHA-256 核对的 rclone linux-amd64。无需 pip 或第三方 Python 包。
 
-已有部署升级时先确保 DSM 的每日任务不会在文件替换期间启动，等待正在执行的程序结束，使用 [README 的 SQLite backup 方法](../README.md#账本备份与恢复演练) 保存一致账本、`config.json` 和原 `rclone.conf`，再替换代码。不要覆盖现有配置、口令、账本和日志。从 0.5.3、0.6.0 或 0.6.1 升级到 0.6.2 不修改账本结构，也不改变已保存的删除策略和上传排除路径；替换代码后只需重启 Web 服务，无需重新接管或重跑备份。旧 schema 1/2 在首次写入命令时自动增量迁移为 3；不能让更旧的程序打开 schema 3。
+已有部署升级时先确保 DSM 的每日任务不会在文件替换期间启动，等待正在执行的程序结束，使用 [SQLite backup 方法](OPERATIONS.md#保存一致的账本) 保存一致账本、`config.json` 和原 `rclone.conf`，再替换代码。不要覆盖现有配置、口令、账本和日志。从 0.5.3、0.6.0 或 0.6.1 升级到 0.6.2 不修改账本结构，也不改变已保存的删除策略和上传排除路径；替换代码后只需重启 Web 服务，无需重新接管或重跑备份。旧 schema 1/2 在首次写入命令时自动增量迁移为 3；不能让更旧的程序打开 schema 3。
 
 ### 0.4.1 账号身份升级
 
@@ -71,7 +71,7 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 - 用 `bin/rclone config --config /volume1/backup/sync-scanner/rclone.conf` 配置 WebDAV URL/账号，设置 `chmod 600 rclone.conf`。同一个 OpenList 可复用一个 remote；115 URL 已含 `/dav`，remote_base 不重复添加它。
 - 默认 `max_transfer=20G`、`max_duration=4h`，首次实际运行会在下方用更小预算覆盖。示例低层重试设为 1，由应用层控制递增等待，避免两层重试放大请求。
 
-旧配置未添加新功能块时保持旧行为，升级代码不会自动开启轮换、异常检查或指数重试。按 [README](../README.md) 添加三个顶层配置块。
+旧配置未添加新功能块时保持旧行为，升级代码不会自动开启轮换、异常检查或指数重试。需要时参照[配置示例](../config.example.json)添加对应的顶层配置块。
 
 ### 同一个 OpenList 挂载多个网盘
 
@@ -127,11 +127,7 @@ export PYTHONPATH=/volume1/backup/sync-scanner/src
 }
 ```
 
-启用前必须已经满足：
-
-1. 该目的地通过 parity/adopt，且当前 `status` 正常。
-2. 顶层 `change_guard.enabled=true`，并已通过首次 adopt 或 approve-changes 建立可信基准。缺少基准时配置会拒绝 `missing_policy=delete`，run 也会因异常保护暂停。
-3. 至少有一个目的地保持 `keep`（例如 115）作为全量副本。删除意图会覆盖该目的地**所有历史 missing**，不只是启用之后的新删除。
+配置要求顶层 `change_guard.enabled=true` 且该目的地 `confirm_delete=true`。执行镜像删除前，该目的地还需通过映射校验和接管，异常保护需有可信基准且处于正常状态。开启后，**以前已记录为缺失的文件**也会纳入候选。若要保留一份能找回误删文件的副本，可让另一个目的地继续使用 `keep`。
 
 首次切换建议按目的地灰度：
 
@@ -197,7 +193,7 @@ NAME 使用配置中的对应网盘名称。会话编号要求正整数，不允
 /usr/bin/python3 -m sync_scanner -c config.json status --json
 ```
 
-这个 run 会真实上传，使用当天目的地。检查日志的 uploaded、failed、bytes、retry_waiting、retry_stopped；预算不足退出 8 属于预期，不代表全部待传已经完成。用输出中的目的地名称做 `verify --dest NAME --sample 100 --download 3`，再按 README 恢复一个已知文件到新的测试目录，核对内容可打开及哈希一致。
+这个 run 会真实上传，使用当天目的地。检查日志的 uploaded、failed、bytes、retry_waiting、retry_stopped；预算不足退出 8 属于预期，不代表全部待传已经完成。用输出中的目的地名称做 `verify --dest NAME --sample 100 --download 3`，再做一次[单文件恢复演练](OPERATIONS.md#从网盘恢复一个文件)，核对文件可打开且哈希一致。
 
 示例绝对阈值为修改/消失文件大于 1000，或至少 20 个且超过基准 10%；批量整理照片等正常行为也可能触发，需要人工核对。纯新增不会单独触发。
 

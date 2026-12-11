@@ -16,6 +16,7 @@ REQUIRED_RELEASE_FILES = frozenset({
     "README.md",
     "SECURITY.md",
     "docs/DEPLOYMENT.md",
+    "docs/OPERATIONS.md",
     "docs/WEB.md",
 })
 
@@ -32,7 +33,8 @@ def release_files(root):
     # Operational guides are the user-facing interface; source and tests carry
     # the executable contract.
     docs = [root / p for p in (
-        "docs/DEPLOYMENT.md", "docs/WEB.md", "docs/VALIDATION.md",
+        "docs/DEPLOYMENT.md", "docs/OPERATIONS.md", "docs/WEB.md", "docs/VALIDATION.md",
+        "docs/images/overview.png", "docs/images/destinations.png", "docs/images/deletion-policy.png",
     )]
     return sorted(list((root / "src").rglob("*.py")) + list((root / "tests").glob("*.py"))
                   + [root / "src/sync_scanner/web_static" / name for name in ("index.html", "style.css", "app.js")]

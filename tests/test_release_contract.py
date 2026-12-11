@@ -2,6 +2,7 @@
 
 import importlib.util
 import pathlib
+import re
 import unittest
 
 
@@ -40,6 +41,11 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertNotIn("docs/CONTRACTS.md", self.relative)
         self.assertNotIn("docs/architecture/README.md", self.relative)
         self.assertNotIn("docs/adr/0001-layered-modules.md", self.relative)
+
+    def test_local_readme_images_ship_in_the_release(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for image in re.findall(r"!\[[^]]*\]\((docs/[^)]+)\)", readme):
+            self.assertIn(image, self.relative)
 
     def test_release_allowlist_excludes_private_and_runtime_state(self):
         errors = self.release.validate_release_files(ROOT, self.files)

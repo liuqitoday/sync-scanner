@@ -66,10 +66,11 @@ class WebContractTests(unittest.TestCase):
 
     def test_settings_ui_fields_match_backend_editable_keys(self):
         js = _read("app.js")
-        block = js.split("const fields = {", 1)[1].split("\n};", 1)[0]
-        ui_keys = set(re.findall(r'\["([a-z_]+)"\s*,', block))
-        backend_keys = {key for keys in EDITABLE.values() for key in keys}
-        self.assertEqual(ui_keys, backend_keys)
+        block = js.split("const fieldGroups = [", 1)[1].split("\n];", 1)[0]
+        ui_keys = []
+        for section, fields in re.findall(r'\{section: "(\w+)", title: "[^"]+", fields: \[(.*?)\]\}', block, re.S):
+            ui_keys.extend((section, key) for key in re.findall(r'\["([a-z_]+)"\s*,', fields))
+        self.assertCountEqual(ui_keys, [(section, key) for section, keys in EDITABLE.items() for key in keys])
 
     def test_status_fields_used_by_ui_are_produced(self):
         js = _read("app.js")

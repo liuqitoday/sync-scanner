@@ -5,7 +5,7 @@ const state = {
   filters: {destination: "all", command: "all", result: "all"},
   authenticated: false, authEpoch: 0, timer: null, fetching: false,
   refreshSeconds: 15, busy: false, dirty: false, loadingConfig: false,
-  saving: false, configFeedback: "", configError: false, review: null,
+  saving: false, configStale: false, configFeedback: "", configError: false, review: null,
   loadingReview: false, runRequest: 0, runView: null, limitFields: [], order: [], blacklist: [],
   policyEditor: null, policyFeedback: null
 };
@@ -19,7 +19,7 @@ const resultNames = {ok: "已完成", failed: "有未完成项", paused: "保护
 const outcomeNames = {success: "已完成", partial: "部分完成", failed: "失败", skipped: "无待办"};
 const reasonText = value => {const reasons = {"HTTP 401": "认证失败", "HTTP 403": "访问被拒绝", "HTTP 413": "文件超过服务限制", "HTTP 429": "网盘限制请求频率", "HTTP 507": "网盘存储空间不足", "HTTP 503": "服务暂时不可用", "HTTP 504": "网关超时"}; return reasons[value] ? `${reasons[value]}（${value}）` : value;};
 const panels = {overview: "overview-page", destinations: "destination-page", history: "history-page", run: "run-page", settings: "settings-page"};
-const settingsGroups = {general: "传输限制", rotation: "轮换规则", protection: "重试与保护", rules: "文件规则"};
+const settingsGroups = {general: "常用与传输", rotation: "轮换规则", protection: "重试与保护", rules: "文件规则"};
 
 function routeLink(text, href, cls = "text-button", key = href) {
   const link = node("a", text, cls);
@@ -55,7 +55,8 @@ function signedOut(message = "") {
   $('blacklist-input').value = "";
   showBlacklistError("");
   state.dirty = state.busy = state.saving = state.fetching = state.statusFailed = false;
-  state.loadingConfig = state.loadingReview = state.configError = false;
+  state.loadingConfig = state.loadingReview = state.configError = state.configStale = false;
+  state.settingsFocus = null;
   state.configFeedback = "";
   state.filters = {destination: "all", command: "all", result: "all"};
   clearTimeout(state.timer);
@@ -72,10 +73,11 @@ function signedOut(message = "") {
 }
 
 class ApiError extends Error {
-  constructor(message, status = 0, code = "") {
+  constructor(message, status = 0, code = "", field = "") {
     super(message);
     this.status = status;
     this.code = code;
+    this.field = field;
   }
 }
 
@@ -85,13 +87,14 @@ async function api(path, data) {
   if (data !== undefined) Object.assign(options, {method: "POST", headers: {"Content-Type": "application/json", "X-Scanner-Request": "1"}, body: JSON.stringify(data)});
   let response;
   try {response = await fetch(path, options);} catch (_) {throw new ApiError("无法连接控制台服务，请检查 NAS 和网络。");}
-  const value = await response.json().catch(() => ({}));
+  const value = await response.json().catch(() => null);
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login" && state.authenticated && epoch === state.authEpoch) {
       signedOut(hasConfigDraft() ? "会话已过期，未保存的修改已丢弃。请重新登录。" : "会话已过期，请重新登录。");
     }
-    throw new ApiError(value.error || "控制台暂时无法处理请求。", response.status, value.code);
+    throw new ApiError(value?.error || "控制台暂时无法处理请求。", response.status, value?.code, value?.field);
   }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError("服务响应不完整，请重试。", response.status, "INVALID_RESPONSE");
   return value;
 }
 
@@ -443,7 +446,7 @@ async function saveDeletionPolicy(event) {
   editor.error = "";
   updateSaveState();
   try {
-    const config = await api(deletionPolicyEndpoint, payload);
+    const config = await requestConfig(deletionPolicyEndpoint, payload);
     if (state.policyEditor !== editor || !dialog.open) return;
     state.policyFeedback = {destination, message: "删除策略已保存，下一次备份任务生效。"};
     state.busy = config.busy;
@@ -754,14 +757,24 @@ async function loadRun(id, page) {
   }
 }
 
+const refreshControl = $('auto-refresh');
+const refreshStorageKey = "sync-scanner.refresh-interval";
+
+function restoreRefreshInterval(value) {
+  refreshControl.value = [...refreshControl.options].some(option => option.value === value) ? value : "default";
+  schedule();
+}
+
 function schedule() {
   clearTimeout(state.timer);
-  if (state.authenticated && $('auto-refresh').checked && !document.hidden) state.timer = setTimeout(refresh, state.refreshSeconds * 1000);
+  if (!state.authenticated || document.hidden || refreshControl.value === "off") return;
+  const seconds = refreshControl.value === "default" ? state.refreshSeconds : Number(refreshControl.value);
+  state.timer = setTimeout(refresh, seconds * 1000);
 }
 
 async function refresh() {
   if (state.fetching || !state.authenticated || document.hidden) {schedule(); return;}
-  const epoch = state.authEpoch;
+  const epoch = state.authEpoch, base = state.config;
   state.fetching = true;
   $('refresh').setAttribute("aria-busy", "true");
   try {
@@ -770,7 +783,11 @@ async function refresh() {
     state.snapshot = data;
     state.statusFailed = false;
     state.busy = data.busy;
-    state.refreshSeconds = Number(data.refresh_seconds) || 15;
+    const seconds = Number(data.refresh_seconds);
+    if (seconds > 0 && seconds !== state.refreshSeconds) {
+      state.refreshSeconds = seconds;
+      refreshControl.options[0].textContent = `${seconds} 秒`;
+    }
     setServiceStatus("服务可用", "ok");
     $('today').textContent = data.rotation.date || new Date(data.now * 1000).toLocaleDateString("zh-CN");
     renderMetrics(data); renderRotation(data); renderActivity(data); renderDestinations(data); renderHistory();
@@ -780,6 +797,10 @@ async function refresh() {
     else if (data.stale && data.ledger_at) notice("账本有变化，当前仍显示上次统计。");
     else notice("");
     $('updated').textContent = `状态读取于 ${date(data.now)}`;
+    if (base && base === state.config && data.config_version && data.config_version !== base.version && !state.saving && !state.loadingConfig) {
+      state.configStale = true;
+      if (state.route.page === "settings" && !hasConfigDraft() && !state.review && !state.loadingReview) loadConfig();
+    }
     updateSaveState();
   } catch (error) {
     if (epoch !== state.authEpoch) return;
@@ -807,16 +828,46 @@ async function refresh() {
     }
   }
 }
-const fields = {
-  general: {title: "全局传输设置", fields: [["bwlimit", "上传限速", "text", "例如 20M；可按目的地覆盖"], ["max_transfer", "传输预算", "text", "例如 2G；包含失败重传计数"], ["max_duration", "运行时长", "text", "例如 4h；包含重试等待"], ["timeout", "HTTP 超时", "text", "例如 30m"], ["contimeout", "连接超时", "text", "例如 30s"], ["tpslimit", "每秒请求数", "number"], ["batch_size", "每批文件数", "integer"], ["max_file_size", "单文件上限", "optional", "留空表示不限制"], ["low_level_retries", "rclone 低层重试", "integer", "启用递增重试时建议设为 1"]]},
-  retry: {title: "失败重试", fields: [["enabled", "启用递增重试", "boolean"], ["max_attempts", "最多尝试次数", "integer", "包含首次尝试"], ["initial_delay", "首次等待", "text"], ["max_delay", "最长基础等待", "text"], ["multiplier", "等待增长倍数", "number"], ["jitter", "随机延时比例", "number", "0.2 表示额外增加最多 20%"], ["wait_in_run", "本次任务内等待", "boolean"]]},
-  rotation: {title: "每日轮换", fields: [["enabled", "启用轮换", "boolean"], ["start_date", "首个目的地起始日", "date"], ["utc_offset", "固定 UTC 时差", "text"], ["destinations", "轮换顺序", "order", "上下调整顺序，保存后按起始日期重新计算"]]},
-  change_guard: {title: "异常变更保护", fields: [["enabled", "启用异常检查", "boolean"], ["max_affected_files", "修改或消失数上限", "integer"], ["max_affected_ratio", "受影响比例上限", "number", "0.1 表示 10%"], ["min_affected_files", "比例检查最小文件数", "integer"]]}
-};
+const fieldGroups = [
+  {section: "general", title: "常用备份设置", fields: [
+    ["bwlimit", "上传限速", "text", "例如 20M，可按目的地覆盖"],
+    ["upload_order", "上传顺序", "select", "同一源目录内有大量小文件积压时，可优先处理大文件。", {path: "按相对路径", size_desc: "大文件优先"}],
+    ["max_transfer", "传输预算", "text", "例如 2G，包含失败重传计数"],
+    ["max_duration", "运行时长", "text", "例如 4h，包含重试等待"],
+    ["max_file_size", "单文件上限", "optional", "留空表示不限制"],
+    ["log_keep", "运行日志保留数", "integer", "按运行次数保留。运行记录页最多展示最近 50 次。"]
+  ]},
+  {section: "general", title: "传输细节", fields: [
+    ["checkers", "文件检查并发数", "integer", "rclone 可同时检查的文件数。"],
+    ["tpslimit", "每秒请求数", "number"], ["batch_size", "每批文件数", "integer"],
+    ["timeout", "HTTP 超时", "text", "例如 30m"], ["contimeout", "连接超时", "text", "例如 30s"],
+    ["low_level_retries", "rclone 低层重试", "integer", "启用递增重试时建议设为 1"]
+  ]},
+  {section: "retry", title: "失败重试", fields: [["enabled", "启用递增重试", "boolean"], ["max_attempts", "最多尝试次数", "integer", "1 至 100 次，包含首次尝试"], ["initial_delay", "首次等待", "text"], ["max_delay", "最长基础等待", "text"], ["multiplier", "等待增长倍数", "number"], ["jitter", "随机延时比例", "number", "0.2 表示额外增加最多 20%"], ["wait_in_run", "本次任务内等待", "boolean"]]},
+  {section: "rotation", title: "每日轮换", fields: [["enabled", "启用轮换", "boolean"], ["start_date", "首个目的地起始日", "date"], ["utc_offset", "固定 UTC 时差", "text"], ["destinations", "轮换顺序", "order", "上下调整顺序，保存后按起始日期重新计算"]]},
+  {section: "change_guard", title: "异常变更保护", fields: [["enabled", "启用异常检查", "boolean"], ["max_affected_files", "修改或消失数上限", "integer"], ["max_affected_ratio", "受影响比例上限", "number", "0.1 表示 10%"], ["min_affected_files", "比例检查最小文件数", "integer"]]}
+];
 const effectiveLabels = [["bwlimit", "上传限速"], ["max_transfer", "传输预算"], ["max_duration", "运行时长"], ["timeout", "HTTP 超时"], ["contimeout", "连接超时"]];
 const settingsPanel = section => ["retry", "change_guard"].includes(section) ? "protection" : section;
 const hasConfigDraft = () => state.dirty || $('blacklist-input').value !== "";
 const blacklistRemovalWarning = "移除排除项后，文件可能重新进入上传队列；在启用镜像删除的目的地，也可能重新成为删除候选。";
+const sameValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+async function requestConfig(path = '/api/config', payload) {
+  const config = await api(path, payload);
+  const strings = values => Array.isArray(values) && values.every(value => typeof value === "string");
+  const hasSettings = fieldGroups.every(({section, fields}) => fields.every(([key]) => Object.hasOwn(config.settings?.[section] || {}, key)))
+    && strings(config.settings?.rotation?.destinations) && strings(config.blacklist);
+  const hasMappings = Array.isArray(config.sources) && config.sources.every(source => typeof source?.name === "string")
+    && Array.isArray(config.destinations) && config.destinations.every(dest => typeof dest?.name === "string"
+      && Array.isArray(dest.maps) && dest.maps.every(map => typeof map?.source === "string"));
+  const hasLimits = config.effective?.general && Array.isArray(config.effective.destinations) && config.effective.destinations.every(dest => dest && strings(dest.overrides));
+  if (!hasSettings || !hasMappings || !hasLimits || typeof config.version !== "string" || !config.version
+      || typeof config.busy !== "boolean" || typeof config.readonly !== "boolean" || typeof config.rollback_available !== "boolean") {
+    throw new ApiError("收到的配置不完整，请重新读取。", 200, "INVALID_RESPONSE");
+  }
+  return config;
+}
 
 function setConfigFeedback(text, error = false) {
   state.configFeedback = text;
@@ -834,10 +885,16 @@ function updateSaveState() {
   $('save-config').disabled = !canWrite || !dirty;
   $('rollback-config').disabled = !canWrite || hasConfigDraft() || !config?.rollback_available;
   $('rollback-config').title = config?.rollback_available ? "先核对要恢复的配置" : "没有可恢复的配置";
-  $('confirm-config-review').disabled = !canWrite;
+  $('confirm-config-review').disabled = state.review?.merge ? unavailable || state.review.choices.some(choice => !choice.select.value) : !canWrite;
   $('cancel-config-review').disabled = saving;
-  const feedback = saving ? "正在保存配置…" : loadingConfig ? "正在读取配置…" : loadingReview ? "正在读取上一版本…"
-    : readonly ? "当前服务为只读模式" : state.configFeedback || (busy ? "任务正在运行，结束后可刷新状态再保存" : dirty ? "有未保存的修改" : hasConfigDraft() ? "填写的路径还未添加到草稿" : "没有未保存的修改");
+  if ($('config-review').open && !saving && state.review && !state.review.merge) {
+    $('config-review-status').textContent = busy ? "任务正在运行，结束后可确认保存。" : state.configStale ? "配置已更新，请核对最新值。" : "";
+    $('confirm-config-review').textContent = state.configStale ? "核对最新配置" : state.review.rollback ? "恢复配置" : "保存配置";
+  }
+  const feedback = saving ? "正在处理配置…" : loadingConfig ? "正在读取配置…" : loadingReview ? "正在读取上一版本…"
+    : readonly ? "当前服务为只读模式" : state.configError ? state.configFeedback : busy ? "任务正在运行，结束后可刷新状态再保存"
+    : state.configStale ? (hasConfigDraft() ? "需要核对服务器上的配置。检查变更时会核对最新值并保留草稿。" : "配置已更新，可重新载入查看。")
+    : state.configFeedback || (dirty ? "有未保存的修改" : hasConfigDraft() ? "填写的路径还未添加到草稿" : "没有未保存的修改");
   if ($('settings-state').textContent !== feedback) $('settings-state').textContent = feedback;
   $('settings-state').classList.toggle("error", state.configError && !unavailable);
   updatePolicyControls();
@@ -845,8 +902,8 @@ function updateSaveState() {
 
 function markDirty(event) {
   event?.target.removeAttribute("aria-invalid");
-  state.dirty = true;
   updateLimitFields();
+  state.dirty = Object.keys(readConfigDraft(false)).length > 1 || !!$('settings-fields').querySelector('input[type=date]:invalid');
   setConfigFeedback("");
 }
 
@@ -882,7 +939,7 @@ function rotationOrder(id, labelId) {
   return control;
 }
 
-function settingField(section, values, [key, label, type, hint]) {
+function settingField(section, values, [key, label, type, hint, choices]) {
   const field = node("div", null, "field"), id = `${section}-${key}`;
   const title = node(type === "order" ? "span" : "label", label);
   let input;
@@ -891,15 +948,26 @@ function settingField(section, values, [key, label, type, hint]) {
     input = rotationOrder(id, title.id);
   } else {
     title.htmlFor = id;
-    input = node("input");
+    if (choices) {
+      input = node("select");
+      for (const [value, text] of Object.entries(choices)) input.add(new Option(text, value));
+    } else {
+      input = node("input");
+      input.type = type === "boolean" ? "checkbox" : ["number", "integer"].includes(type) ? "number" : type === "date" ? "date" : "text";
+    }
     input.id = id;
     Object.assign(input.dataset, {section, key, valueType: type});
-    input.type = type === "boolean" ? "checkbox" : ["number", "integer"].includes(type) ? "number" : type === "date" ? "date" : "text";
-    if (input.type === "number") input.step = type === "integer" ? "1" : "any";
+    if (input.type === "number") {
+      input.step = type === "integer" ? "1" : "any";
+      const bounds = {max_attempts: [1, 100], jitter: [0, 1], multiplier: [1, 10], max_affected_ratio: [0, 1], max_affected_files: [0]};
+      const [min, max] = bounds[key] || [type === "integer" ? 1 : 0];
+      input.min = min;
+      if (max !== undefined) input.max = max;
+    }
     if (type === "boolean") input.checked = values[key];
     else input.value = values[key] ?? "";
     input.required = !["boolean", "optional", "date"].includes(type);
-    input.addEventListener("input", markDirty);
+    input.addEventListener(choices ? "change" : "input", markDirty);
   }
   field.append(title, input);
   if (hint) {
@@ -938,8 +1006,10 @@ function destinationLimitEditor(config) {
       mode.value = dest[key] == null ? "inherit" : "override";
       input.value = dest[key] ?? "";
       input.required = true;
+      let override = input.value;
       mode.addEventListener("change", event => {
-        if (mode.value === "override" && !input.value) input.value = $(`general-${key}`).value;
+        if (mode.value === "inherit") override = input.value;
+        else input.value = override || $(`general-${key}`).value;
         input.removeAttribute("aria-invalid");
         markDirty(event);
       });
@@ -958,6 +1028,7 @@ function updateLimitFields() {
   for (const field of state.limitFields) {
     const inherits = field.mode.value === "inherit", global = $(`general-${field.key}`).value.trim();
     field.input.disabled = inherits;
+    if (inherits) field.input.value = global;
     field.input.placeholder = inherits ? global : "输入独立值";
     field.current.textContent = inherits ? `继承全局：${global || "—"}` : `全局默认：${global || "—"}`;
     counts.set(field.countLabel, (counts.get(field.countLabel) || 0) + Number(!inherits));
@@ -1021,27 +1092,28 @@ function addBlacklistPath() {
   input.focus();
 }
 
-function blacklistDiff(paths) {
-  const saved = new Set(state.config.blacklist || []), draft = new Set(paths);
+function blacklistDiff(paths, previous = state.config.blacklist) {
+  const saved = new Set(previous), draft = new Set(paths);
   return {added: paths.filter(path => !saved.has(path)), removed: [...saved].filter(path => !draft.has(path))};
 }
 
-function renderConfig(config) {
+function renderConfig(config, draft = config) {
   state.config = config;
   state.busy = config.busy;
-  state.dirty = false;
-  state.order = [...config.settings.rotation.destinations];
-  state.blacklist = [...(config.blacklist || [])];
+  state.configStale = false;
+  state.order = [...draft.settings.rotation.destinations];
+  state.blacklist = [...draft.blacklist];
   $('blacklist-input').value = "";
   showBlacklistError("");
   renderBlacklist();
-  $('settings-fields').replaceChildren(...Object.entries(fields).map(([section, spec]) => {
+  $('settings-fields').replaceChildren(...fieldGroups.map(({section, title, fields}) => {
     const group = node("fieldset");
     group.dataset.settingsPanel = settingsPanel(section);
-    group.append(node("legend", spec.title), ...spec.fields.map(field => settingField(section, config.settings[section], field)));
+    group.append(node("legend", title), ...fields.map(field => settingField(section, draft.settings[section], field)));
     return group;
   }));
-  destinationLimitEditor(config);
+  destinationLimitEditor(draft);
+  state.dirty = draft !== config && Object.keys(readConfigDraft(false)).length > 1;
   renderConfigRules(config);
   renderEffectiveConfig(config);
   $('settings-loading').hidden = $('settings-retry').hidden = true;
@@ -1062,7 +1134,7 @@ async function loadConfig() {
   }
   updateSaveState();
   try {
-    const config = await api('/api/config');
+    const config = await requestConfig();
     if (epoch !== state.authEpoch) return;
     state.configError = false;
     state.configFeedback = "";
@@ -1155,9 +1227,11 @@ function renderEffectiveConfig(config) {
   }
   $('effective-config').replaceChildren(summary, grid);
 }
-function validateField(input, group) {
+function validateField(input, group, message) {
   input.setAttribute("aria-invalid", "true");
-  setConfigFeedback("请检查标出的字段后再保存。", true);
+  input.setAttribute("aria-errormessage", "settings-state");
+  const label = input.getAttribute("aria-label") || input.labels?.[0]?.textContent;
+  setConfigFeedback(label ? `${label} · ${message}` : message, true);
   input.closest("details")?.setAttribute("open", "");
   if (state.route.group !== group) {
     state.settingsFocus = input;
@@ -1165,37 +1239,50 @@ function validateField(input, group) {
   } else input.focus();
 }
 
-function readConfigDraft() {
+function limitText(raw, previous, key) {
+  if (raw === String(previous ?? "").trim()) return previous;
+  if (key === "bwlimit" && /^\d+$/.test(raw)) return raw.replace(/^0+(?=\d)/, "") + "B";
+  return raw || null;
+}
+
+function readConfigDraft(check = true) {
   const blacklistInput = $('blacklist-input');
-  if (blacklistInput.value !== "") {
-    showBlacklistError("请先添加此路径，或清空后再检查变更。");
-    validateField(blacklistInput, "rules");
+  if (check && blacklistInput.value !== "") {
+    const message = "请先添加此路径，或清空后再检查变更。";
+    showBlacklistError(message);
+    validateField(blacklistInput, "rules", message);
     return null;
   }
-  const settings = JSON.parse(JSON.stringify(state.config.settings)), limits = Object.create(null);
-  settings.rotation.destinations = [...state.order];
+  const base = state.config.settings, settings = {}, limits = Object.create(null);
+  if (!sameValue(state.order, base.rotation.destinations)) settings.rotation = {destinations: [...state.order]};
   for (const input of $('settings-fields').querySelectorAll("[data-section]")) {
     const {section, key, valueType} = input.dataset;
     const raw = input.value.trim(), number = ["integer", "number"].includes(valueType);
-    if (!input.validity.valid || (input.required && !raw) || (number && !Number.isFinite(input.valueAsNumber))) {
-      validateField(input, settingsPanel(section));
+    const required = input.required || (key === "start_date" && $(`${section}-enabled`).checked);
+    if (check && (!input.validity.valid || (required && !raw) || (key === "tpslimit" && input.valueAsNumber <= 0))) {
+      const message = !raw ? "请填写有效的值。" : key === "tpslimit" ? "必须大于 0。"
+        : number ? `请输入${input.max ? `${input.min} 至 ${input.max} 之间` : `大于等于 ${input.min}`}的${valueType === "integer" ? "整数" : "数字"}。` : "请检查输入格式。";
+      validateField(input, settingsPanel(section), message);
       return null;
     }
-    const previous = settings[section][key];
-    settings[section][key] = valueType === "boolean" ? input.checked : number ? input.valueAsNumber
-      : raw === String(previous ?? "") ? previous : raw || null;
+    const previous = base[section][key];
+    const value = valueType === "boolean" ? input.checked : number ? (Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : raw) : limitText(raw, previous, key);
+    if (!sameValue(value, previous)) (settings[section] ||= {})[key] = value;
   }
   const current = new Map(state.config.destinations.map(dest => [dest.name, dest]));
   for (const {name, key, mode, input} of state.limitFields) {
-    const value = mode.value === "override" ? input.value.trim() : null;
-    if (value === "") {validateField(input, "general"); return null;}
-    const before = current.get(name)[key];
-    if (value === null ? before != null : value !== String(before ?? "")) {
+    const before = current.get(name)[key] ?? null;
+    const raw = input.value.trim();
+    if (check && mode.value === "override" && !raw) {validateField(input, "general", "请填写独立限额。"); return null;}
+    const value = mode.value === "override" ? (raw ? limitText(raw, before, key) : "") : null;
+    if (!sameValue(value, before)) {
       if (!limits[name]) limits[name] = {};
       limits[name][key] = value;
     }
   }
-  const payload = {version: state.config.version, settings, destination_limits: limits};
+  const payload = {version: state.config.version};
+  if (Object.keys(settings).length) payload.settings = settings;
+  if (Object.keys(limits).length) payload.destination_limits = limits;
   const {added, removed} = blacklistDiff(state.blacklist);
   if (added.length || removed.length) payload.blacklist = [...state.blacklist];
   return payload;
@@ -1207,45 +1294,52 @@ function configValue(value) {
   return Array.isArray(value) ? value.join(" → ") : String(value);
 }
 
-function configDiff(payload, blacklist) {
+function configDiff(payload) {
   const changes = [], labels = new Map(effectiveLabels);
-  for (const [section, spec] of Object.entries(fields)) {
-    for (const [key, label] of spec.fields) {
+  for (const {section, title, fields} of fieldGroups) {
+    for (const [key, label, , , choices] of fields) {
+      if (!Object.hasOwn(payload.settings?.[section] || {}, key)) continue;
       const before = state.config.settings[section][key], after = payload.settings[section][key];
-      if (JSON.stringify(before) !== JSON.stringify(after)) changes.push([`${spec.title} / ${label}`, configValue(before), configValue(after)]);
+      if (!sameValue(before, after)) changes.push({section, key, label: `${title} / ${label}`, before, after, choices});
     }
   }
   const previous = new Map(state.config.destinations.map(dest => [dest.name, dest]));
   for (const [name, overrides] of Object.entries(payload.destination_limits || {})) {
-    for (const [key, value] of Object.entries(overrides)) {
-      const before = previous.get(name)?.[key];
-      changes.push([`${name} / ${labels.get(key)}`, before == null ? `继承 ${state.config.settings.general[key]}` : `独立 ${before}`,
-        value == null ? `继承 ${payload.settings.general[key]}` : `独立 ${value}`]);
+    for (const [key, after] of Object.entries(overrides)) {
+      const before = previous.get(name)?.[key] ?? null;
+      if (!sameValue(before, after)) changes.push({section: "destination", name, key, label: `${name} / ${labels.get(key)}`, before, after});
     }
   }
-  if (blacklist) {
-    for (const path of blacklist.added) changes.push([`上传排除路径 / ${path}`, "不在排除列表", "加入排除列表"]);
-    for (const path of blacklist.removed) changes.push([`上传排除路径 / ${path}`, "在排除列表中", "移除排除项"]);
+  if (payload.blacklist) {
+    const {added, removed} = blacklistDiff(payload.blacklist);
+    for (const [paths, after] of [[added, true], [removed, false]]) {
+      for (const key of paths) changes.push({section: "blacklist", key, label: `上传排除路径 / ${key}`, before: !after, after});
+    }
   }
   return changes;
 }
 
+function displayChange(change, value, general) {
+  if (change.section === "destination") return value === undefined ? "目的地已移除" : value === null ? `继承 ${general[change.key]}` : `独立 ${value}`;
+  if (change.section === "blacklist") return value ? "在排除列表中" : "不在排除列表";
+  return change.choices?.[value] ?? configValue(value);
+}
+
 function showReview(payload, rollback = false) {
-  const blacklist = !rollback && payload.blacklist ? blacklistDiff(payload.blacklist) : null;
-  const changes = configDiff(payload, blacklist);
+  const changes = configDiff(payload);
   if (!changes.length) {
     state.dirty = false;
     setConfigFeedback("没有需要保存的变更。");
     return;
   }
-  const blacklistOnly = blacklist && changes.length === blacklist.added.length + blacklist.removed.length;
-  state.review = rollback ? {version: payload.version, backup_version: payload.backup_version}
-    : blacklistOnly ? {version: payload.version, blacklist: payload.blacklist} : payload;
+  const blacklistOnly = changes.every(change => change.section === "blacklist");
+  state.review = {changes, rollback, payload: rollback ? {version: payload.version, backup_version: payload.backup_version} : payload};
   const list = node("dl", null, "review-list");
-  for (const [label, before, after] of changes) {
+  const general = state.config.settings.general, nextGeneral = {...general, ...payload.settings?.general};
+  for (const change of changes) {
     const row = node("div", null, "review-row"), values = node("dd", null, "review-values");
-    values.append(node("span", `当前：${before}`, "muted"), node("strong", `变更为：${after}`));
-    row.append(node("dt", label), values);
+    values.append(node("span", `当前：${displayChange(change, change.before, general)}`, "muted"), node("strong", `变更为：${displayChange(change, change.after, nextGeneral)}`));
+    row.append(node("dt", change.label), values);
     list.append(row);
   }
   $('config-review-title').textContent = rollback ? "确认恢复上一版本" : "确认配置变更";
@@ -1253,11 +1347,18 @@ function showReview(payload, rollback = false) {
     ? "只恢复常用设置，下一次任务生效。不会恢复排除路径、删除策略、已删除的文件或账本。"
     : blacklistOnly ? "下一次备份任务会读取新的上传排除路径。保存不会立即修改远端文件或账本。"
     : "保存后，下一次备份任务读取新配置；已设的独立限额不会随全局默认值变更。";
-  $('config-review-body').replaceChildren(...(blacklist?.removed.length ? [node("p", blacklistRemovalWarning, "notice"), list] : [list]));
+  const notes = [];
+  if (changes.some(change => change.section === "blacklist" && !change.after)) notes.push(node("p", blacklistRemovalWarning, "notice"));
+  if (changes.some(change => change.section === "general" && change.key === "log_keep" && change.after < change.before)) {
+    notes.push(node("p", "下次任务创建运行日志时会清理超出保留数量的旧日志。调回保留数无法找回已清理的日志。", "notice"));
+  }
+  $('config-review-body').replaceChildren(...notes, list);
+  $('config-review-status').textContent = "";
   $('confirm-config-review').textContent = rollback ? "恢复配置" : "保存配置";
   $('config-review').showModal();
   $('cancel-config-review').focus();
   updateSaveState();
+  if (state.configStale && !rollback) saveReview();
 }
 
 async function prepareRollback() {
@@ -1280,32 +1381,142 @@ async function prepareRollback() {
   }
 }
 
+function currentValue(config, change) {
+  if (change.section === "blacklist") return config.blacklist.includes(change.key);
+  if (change.section === "destination") {
+    const dest = config.destinations.find(item => item.name === change.name);
+    return dest ? dest[change.key] ?? null : undefined;
+  }
+  return config.settings[change.section][change.key];
+}
+
+function applyMergedDraft(config, changes) {
+  const draft = JSON.parse(JSON.stringify(config));
+  for (const {section, name, key, after} of changes) {
+    if (section === "blacklist") {
+      if (after) draft.blacklist.push(key);
+      else draft.blacklist = draft.blacklist.filter(path => path !== key);
+    } else if (section === "destination") {
+      const dest = draft.destinations.find(item => item.name === name);
+      if (after === null) delete dest[key];
+      else dest[key] = after;
+    } else draft.settings[section][key] = after;
+  }
+  renderConfig(config, draft);
+  setConfigFeedback(state.dirty ? "已保留草稿并载入其他更新。请再次检查变更后保存。" : "已采用服务器上的设置。");
+}
+
+function reconcileReview(review, latest) {
+  state.configStale = true;
+  state.busy = latest.busy;
+  const pending = review.changes.filter(change => !sameValue(currentValue(latest, change), change.after));
+  if (!pending.length) {
+    renderConfig(latest);
+    setConfigFeedback("已核实，服务器上的设置与本次确认的变更一致。");
+    return;
+  }
+  if (review.rollback) {
+    renderConfig(latest);
+    setConfigFeedback("已读取当前配置。请重新预览上一版本后再恢复。", true);
+    return;
+  }
+  if (latest.version === review.payload.version) {
+    state.configStale = false;
+    setConfigFeedback("服务器上仍是原版本。草稿已保留，可以再次检查并保存。", true);
+    return;
+  }
+  const keep = [], choices = [], list = node("div", null, "review-list");
+  for (const change of pending) {
+    const current = currentValue(latest, change);
+    if (sameValue(current, change.before)) {keep.push(change); continue;}
+    const row = node("div", null, "review-row"), select = node("select"), label = node("label", change.label);
+    select.id = `conflict-choice-${choices.length}`;
+    label.htmlFor = select.id;
+    const orderChanged = change.section === "rotation" && change.key === "destinations"
+      && !sameValue([...current].sort(), [...change.after].sort());
+    select.append(new Option("请选择要保留的值", ""), new Option(`采用服务器值 · ${displayChange(change, current, latest.settings.general)}`, "server"));
+    const mine = new Option(`保留我的修改 · ${displayChange(change, change.after, {...latest.settings.general, ...review.payload.settings?.general})}`, "mine");
+    mine.disabled = current === undefined || orderChanged;
+    select.append(mine);
+    select.onchange = updateSaveState;
+    row.append(label, select);
+    if (mine.disabled) row.append(node("small", "目的地名单已变化，请采用服务器值后重新调整。", "muted"));
+    list.append(row);
+    choices.push({select, change});
+  }
+  if (!choices.length) {applyMergedDraft(latest, keep); return;}
+  state.review = {merge: true, latest, keep, choices};
+  $('config-review-title').textContent = "选择要保留的设置";
+  $('config-review-note').textContent = "以下设置也在其他位置被修改。其余草稿会自动保留，应用选择后可再次检查并保存。";
+  $('config-review-body').replaceChildren(list);
+  $('config-review-status').textContent = "";
+  $('confirm-config-review').textContent = "应用选择";
+  choices[0].select.focus();
+}
+
+function focusConfigError(error) {
+  if (error.field === "general.blacklist") {
+    showBlacklistError(error.message);
+    validateField($('blacklist-input'), "rules", error.message);
+    return;
+  }
+  const limit = state.limitFields.find(field => `destination.${field.name}.${field.key}` === error.field);
+  const input = limit?.input || $(error.field.replace(".", "-"));
+  if (input) validateField(input.querySelector('button:not(:disabled)') || input, limit ? "general" : settingsPanel(error.field.split(".")[0]), error.message);
+}
+
 async function saveReview() {
   if ($('confirm-config-review').disabled || !state.review) return;
-  const epoch = state.authEpoch, payload = state.review, rollback = "backup_version" in payload;
+  const review = state.review, epoch = state.authEpoch;
+  if (review.merge) {
+    const mine = review.choices.filter(choice => choice.select.value === "mine").map(choice => choice.change);
+    applyMergedDraft(review.latest, [...review.keep, ...mine]);
+    $('config-review').close();
+    $('settings-state').focus();
+    return;
+  }
+  let fieldError;
   state.saving = true;
   updateSaveState();
   try {
-    const config = await api(rollback ? '/api/config/rollback' : '/api/config', payload);
-    if (epoch !== state.authEpoch) return;
-    renderConfig(config);
-    setConfigFeedback(rollback ? "已恢复上一版本的设置，下一次任务生效。" : "已保存，下一次任务生效。");
-    refresh();
+    if (!state.configStale) {
+      $('config-review-status').textContent = "正在保存配置…";
+      try {
+        const config = await requestConfig(review.rollback ? '/api/config/rollback' : '/api/config', review.payload);
+        if (epoch !== state.authEpoch) return;
+        if (review.changes.some(change => !sameValue(currentValue(config, change), change.after))) {
+          throw new ApiError("保存结果需要重新核实。", 200, "INVALID_RESPONSE");
+        }
+        renderConfig(config);
+        setConfigFeedback(review.rollback ? "已恢复上一版本的设置，下一次任务生效。" : "已保存，下一次任务生效。");
+        refresh();
+        return;
+      } catch (error) {
+        if (epoch !== state.authEpoch) return;
+        if (!(error instanceof ApiError) || error.code === "INCOMPLETE_PUBLISH"
+            || (error.status && error.status < 500 && error.code !== "INVALID_RESPONSE" && error.code !== "VERSION_CONFLICT")) throw error;
+      }
+    }
+    state.configStale = true;
+    $('config-review-status').textContent = "正在读取服务器配置，核实变更…";
+    const latest = await requestConfig();
+    if (epoch === state.authEpoch) reconcileReview(review, latest);
   } catch (error) {
     if (epoch !== state.authEpoch) return;
-    if (error.code === "TASK_BUSY") {
-      state.busy = true;
-      setConfigFeedback("");
-    } else {
-      const guidance = error.code === "VERSION_CONFLICT" && !rollback ? " 草稿已保留；核对后可重新载入。" : "";
-      setConfigFeedback(`${error.message}${guidance}`, true);
+    if (error.code === "TASK_BUSY") {state.busy = true; setConfigFeedback("");}
+    else {
+      if (error.field) fieldError = error;
+      setConfigFeedback(state.configStale ? `暂时无法核实配置。${error.message} 请恢复连接后重新核对。` : error.message, true);
     }
   } finally {
     if (epoch === state.authEpoch) {
       state.saving = false;
-      $('config-review').close();
       updateSaveState();
-      $('settings-state').focus();
+      if (state.review === review) {
+        $('config-review').close();
+        if (fieldError) focusConfigError(fieldError);
+        else $('settings-state').focus();
+      }
     }
   }
 }
@@ -1364,7 +1575,7 @@ function applyRoute(moveFocus = true) {
   }
   if (page === "settings") {
     applySettingsGroup();
-    if (!state.config) loadConfig();
+    if (!state.config || (state.configStale && !hasConfigDraft() && !state.review)) loadConfig();
   }
   if (state.settingsFocus && page === "settings") {
     state.settingsFocus.focus();
@@ -1469,10 +1680,17 @@ $('logout').onclick = async () => {
   finally {$('logout').disabled = false;}
 };
 $('refresh').onclick = refresh;
-$('auto-refresh').onchange = schedule;
+try {restoreRefreshInterval(localStorage.getItem(refreshStorageKey));} catch (_) {}
+refreshControl.onchange = () => {
+  schedule();
+  try {localStorage.setItem(refreshStorageKey, refreshControl.value);} catch (_) {}
+};
+window.addEventListener('storage', event => {
+  if (event.key === refreshStorageKey || event.key === null) restoreRefreshInterval(event.newValue);
+});
 document.addEventListener('visibilitychange', () => {
   clearTimeout(state.timer);
-  if (!document.hidden && state.authenticated && $('auto-refresh').checked) refresh();
+  if (!document.hidden && state.authenticated && refreshControl.value !== "off") refresh();
 });
 document.querySelector('.skip-link').onclick = event => {event.preventDefault(); $('main-content').focus();};
 for (const [key, id] of [["result", "history-filter"], ["destination", "history-destination"], ["command", "history-command"]]) {
@@ -1513,7 +1731,7 @@ $('deletion-policy-dialog').addEventListener("close", () => {
 $('rollback-config').onclick = prepareRollback;
 $('cancel-config-review').onclick = () => $('config-review').close();
 $('confirm-config-review').onclick = saveReview;
-$('config-review').addEventListener('close', () => {state.review = null;});
+$('config-review').addEventListener('close', () => {if (!$('config-review').open) state.review = null;});
 $('config-review').addEventListener('cancel', event => {if (state.saving) event.preventDefault();});
 window.addEventListener('beforeunload', event => {if (hasConfigDraft()) {event.preventDefault(); event.returnValue = "";}});
 window.addEventListener('hashchange', () => applyRoute());

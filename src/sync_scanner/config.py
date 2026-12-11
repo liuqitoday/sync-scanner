@@ -125,13 +125,13 @@ def _keys(value, allowed, label):
 
 def _text(value, label, allow_empty=False):
     if not isinstance(value, str) or (not allow_empty and not value.strip()):
-        raise ConfigError("{} 必须是非空字符串".format(label))
+        raise ConfigError("{} 必须是非空字符串".format(label), label)
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise ConfigError("{} 不能包含控制字符".format(label))
+        raise ConfigError("{} 不能包含控制字符".format(label), label)
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
-        raise ConfigError("{} 必须是有效 UTF-8 文本".format(label))
+        raise ConfigError("{} 必须是有效 UTF-8 文本".format(label), label)
     return value
 
 
@@ -174,12 +174,12 @@ def _relative_paths(value, label):
     identity (and therefore without invalidating parity/adopt).
     """
     if not isinstance(value, list):
-        raise ConfigError("{} 必须是相对路径字符串数组".format(label))
+        raise ConfigError("{} 必须是相对路径字符串数组".format(label), label)
     result = []
     for item in value:
         path = _text(item, label)
         if "\\" in path or not is_safe_relative_path(path):
-            raise ConfigError("{} 只能包含精确的源相对文件路径: {}".format(label, path))
+            raise ConfigError("{} 只能包含精确的源相对文件路径: {}".format(label, path), label)
         if path not in result:
             result.append(path)
     return result
@@ -187,12 +187,12 @@ def _relative_paths(value, label):
 
 def _integer(value, label, minimum=1):
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ConfigError("{} 必须是大于等于 {} 的整数".format(label, minimum))
+        raise ConfigError("{} 必须是大于等于 {} 的整数".format(label, minimum), label)
 
 
 def _boolean(value, label):
     if not isinstance(value, bool):
-        raise ConfigError("{} 必须是 true 或 false".format(label))
+        raise ConfigError("{} 必须是 true 或 false".format(label), label)
 
 
 def _rotation(value, destinations):
@@ -208,19 +208,19 @@ def _rotation(value, destinations):
             if parsed.isoformat() != result["start_date"]:
                 raise ValueError()
         except (ValueError, TypeError):
-            raise ConfigError("rotation.start_date 必须是 YYYY-MM-DD 日期")
+            raise ConfigError("rotation.start_date 必须是 YYYY-MM-DD 日期", "rotation.start_date")
     elif result["enabled"]:
-        raise ConfigError("启用轮换时必须指定固定的 rotation.start_date")
+        raise ConfigError("启用轮换时必须指定固定的 rotation.start_date", "rotation.start_date")
     offset = result["utc_offset"]
     if not isinstance(offset, str) or not re.fullmatch(r"[+-](?:0[0-9]|1[0-4]):[0-5][0-9]", offset):
-        raise ConfigError("rotation.utc_offset 必须是 +08:00 这样的固定 UTC 时差")
+        raise ConfigError("rotation.utc_offset 必须是 +08:00 这样的固定 UTC 时差", "rotation.utc_offset")
     if int(offset[1:3]) == 14 and offset[4:] != "00":
-        raise ConfigError("rotation.utc_offset 不能超过 14 小时")
+        raise ConfigError("rotation.utc_offset 不能超过 14 小时", "rotation.utc_offset")
     names = result["destinations"]
     valid_names = {d["name"] for d in destinations}
     if (not isinstance(names, list) or not names or any(not isinstance(n, str) for n in names)
             or len(set(names)) != len(names) or set(names) != valid_names):
-        raise ConfigError("rotation.destinations 必须按轮换顺序列出全部目的地，每个名称恰好一次")
+        raise ConfigError("rotation.destinations 必须按轮换顺序列出全部目的地，每个名称恰好一次", "rotation.destinations")
     return result
 
 
@@ -234,27 +234,31 @@ def _change_guard(value):
     _integer(result["min_affected_files"], "change_guard.min_affected_files")
     ratio = result["max_affected_ratio"]
     if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 <= ratio <= 1:
-        raise ConfigError("change_guard.max_affected_ratio 必须是 0 到 1 之间的数字")
+        raise ConfigError("change_guard.max_affected_ratio 必须是 0 到 1 之间的数字", "change_guard.max_affected_ratio")
+    return result
+
+
+def _positive_limit(parser, value, field):
+    try:
+        result = parser(value)
+    except ConfigError as exc:
+        raise ConfigError(str(exc), field) from exc
+    if result <= 0:
+        raise ConfigError("{} 必须大于 0".format(field), field)
     return result
 
 
 def _budget_options(options, label):
-    for key in ("max_transfer", "max_file_size"):
-        if key in options and not (key == "max_file_size" and options[key] is None):
-            if parse_size(options[key]) <= 0:
-                raise ConfigError("{}.{} 必须大于 0".format(label, key))
-    for key in ("max_duration", "timeout", "contimeout"):
-        if key in options:
-            if parse_duration(options[key]) <= 0:
-                raise ConfigError("{}.{} 必须大于 0".format(label, key))
-    if "bwlimit" in options:
-        value = options["bwlimit"]
-        if parse_size(value) <= 0:
-            raise ConfigError("{}.bwlimit 必须是大于 0 的固定速率".format(label))
+    for key in (*DESTINATION_LIMIT_KEYS, "max_file_size"):
+        if key not in options or (key == "max_file_size" and options[key] is None):
+            continue
+        parser = parse_size if key in ("max_transfer", "max_file_size", "bwlimit") else parse_duration
+        value = options[key]
+        amount = _positive_limit(parser, value, label + "." + key)
         # Numeric rclone sizes have option-specific defaults; an explicit byte
         # suffix keeps its interpretation identical to parse_size().
-        if isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit()):
-            options["bwlimit"] = "{}B".format(parse_size(value))
+        if key == "bwlimit" and (isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit())):
+            options[key] = "{}B".format(amount)
 
 
 def _retry(value):
@@ -266,14 +270,14 @@ def _retry(value):
         _boolean(result[key], "retry." + key)
     _integer(result["max_attempts"], "retry.max_attempts")
     if result["max_attempts"] > 100:
-        raise ConfigError("retry.max_attempts 不能超过 100（包含首次尝试）")
-    initial, maximum = (parse_duration(result[key]) for key in ("initial_delay", "max_delay"))
-    if initial <= 0 or maximum < initial:
-        raise ConfigError("retry 延时必须大于 0，且 max_delay 不小于 initial_delay")
+        raise ConfigError("retry.max_attempts 不能超过 100（包含首次尝试）", "retry.max_attempts")
+    initial, maximum = (_positive_limit(parse_duration, result[key], "retry." + key) for key in ("initial_delay", "max_delay"))
+    if maximum < initial:
+        raise ConfigError("最长基础等待不能短于首次等待", "retry.max_delay")
     for key, lower, upper in (("multiplier", 1, 10), ("jitter", 0, 1)):
         number = result[key]
         if isinstance(number, bool) or not isinstance(number, (int, float)) or not lower <= number <= upper:
-            raise ConfigError("retry.%s 必须在 %s 到 %s 之间" % (key, lower, upper))
+            raise ConfigError("retry.%s 必须在 %s 到 %s 之间" % (key, lower, upper), "retry." + key)
     return result
 
 
@@ -343,9 +347,9 @@ def _validate_general(value, base):
     except OverflowError:
         valid_tpslimit = False
     if not valid_tpslimit:
-        raise ConfigError("general.tpslimit 必须是大于 0 的有限数字")
+        raise ConfigError("general.tpslimit 必须是大于 0 的有限数字", "general.tpslimit")
     if general["upload_order"] not in ("path", "size_desc"):
-        raise ConfigError("general.upload_order 必须是 path 或 size_desc")
+        raise ConfigError("上传顺序必须是 path（按相对路径）或 size_desc（大文件优先）", "general.upload_order")
     general["blacklist"] = _relative_paths(general["blacklist"], "general.blacklist")
     if general["missing_policy"] != "keep":
         raise ConfigError("v1 仅支持 missing_policy=keep，不移动或删除远端文件")
@@ -414,7 +418,7 @@ def _validate_destinations(value, source_names):
             raise ConfigError("destination.%s 使用 missing_policy=delete 时必须显式设置 confirm_delete=true" % name)
         if dest["missing_policy"] == "keep" and dest["confirm_delete"] is True:
             raise ConfigError("destination.%s 只有 missing_policy=delete 时才允许 confirm_delete=true" % name)
-        _budget_options(dest, "destination " + name)
+        _budget_options(dest, "destination." + name)
         maps = dest.get("maps")
         if not isinstance(maps, list) or not maps:
             raise ConfigError("destination.maps 必须是非空数组")
@@ -494,7 +498,7 @@ def validate_config(config, config_path):
     for dest in destinations:
         if dest["missing_policy"] == "delete" and not change_guard["enabled"]:
             raise ConfigError("destination.%s 使用 missing_policy=delete 时必须启用 change_guard.enabled，"
-                              "以避免异常缺失或挂载错误级联删除远端文件" % dest["name"])
+                              "以避免异常缺失或挂载错误级联删除远端文件" % dest["name"], "change_guard.enabled")
     return {"general": general, "sources": sources, "destinations": destinations,
             "rotation": _rotation(config.get("rotation", {}), destinations),
             "retry": _retry(config.get("retry", {})),

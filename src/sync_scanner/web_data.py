@@ -25,7 +25,8 @@ from .status import deletion_mappings, read_status, recorded_deletion_preview
 
 
 EDITABLE = {
-    "general": ("bwlimit", "max_transfer", "max_duration", "timeout", "contimeout", "tpslimit", "batch_size", "max_file_size", "low_level_retries"),
+    "general": ("bwlimit", "max_transfer", "max_duration", "upload_order", "max_file_size", "log_keep",
+                "timeout", "contimeout", "tpslimit", "batch_size", "checkers", "low_level_retries"),
     "rotation": ("enabled", "start_date", "utc_offset", "destinations"),
     "retry": ("enabled", "max_attempts", "initial_delay", "max_delay", "multiplier", "jitter", "wait_in_run"),
     "change_guard": ("enabled", "max_affected_files", "max_affected_ratio", "min_affected_files"),
@@ -44,10 +45,11 @@ EVENT_TOTAL_LIMIT = 50000
 
 
 class WebError(Exception):
-    def __init__(self, message, status=400, code=None):
+    def __init__(self, message, status=400, code=None, field=None):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.field = field
 
 
 def read_file(path, limit=1024 * 1024, tail=False):
@@ -169,10 +171,26 @@ def _deletion_mappings(config, destination):
         raise WebError("目的地缺少有效的 WebDAV 配置，请在 NAS 上检查连接设置")
 
 
-def _apply_settings(raw, settings, destination_limits):
+def _apply_settings(raw, config, settings, destination_limits, restore_from=None):
     updated = dict(raw)
     for section, values in settings.items():
-        updated[section] = {**raw.get(section, {}), **values}
+        changes = {key: value for key, value in values.items()
+                   if type(value) is not type(config[section][key]) or value != config[section][key]}
+        if changes:
+            result = dict(raw.get(section, {}))
+            for key, value in changes.items():
+                if restore_from is None:
+                    result[key] = value
+                elif key in restore_from.get(section, {}):
+                    result[key] = restore_from[section][key]
+                elif section == "rotation" and key == "destinations" and value != [dest["name"] for dest in config["destinations"]]:
+                    result[key] = value
+                else:
+                    result.pop(key, None)
+            if result or restore_from is None or section in restore_from:
+                updated[section] = result
+            else:
+                updated.pop(section, None)
     if destination_limits:
         destinations = {dest["name"]: dict(dest) for dest in raw["destinations"]}
         for name, limits in destination_limits.items():
@@ -420,7 +438,8 @@ class Dashboard:
         if expected_backup is not None and backup_version != expected_backup:
             raise WebError("上份配置已被其他操作更新，请重新载入", 409, "VERSION_CONFLICT")
         try:
-            backup = validate_config(decode_config(backup_bytes), self.config_path)
+            backup_raw = decode_config(backup_bytes)
+            backup = validate_config(backup_raw, self.config_path)
             settings = _editable_settings(backup)
             current = _editable_settings(config)
             if set(settings["rotation"]["destinations"]) != set(current["rotation"]["destinations"]):
@@ -435,10 +454,12 @@ class Dashboard:
                         destination_limits[dest["name"]] = diff
             if settings == current and not destination_limits:
                 return None
-            validate_config(_apply_settings(raw, settings, destination_limits), self.config_path)
+            updated = _apply_settings(raw, config, settings, destination_limits, restore_from=backup_raw)
+            validate_config(updated, self.config_path)
         except (ConfigError, OSError, ValueError, RecursionError):
             return None
-        return {"backup_version": backup_version, "settings": settings, "destination_limits": destination_limits}
+        preview = {"backup_version": backup_version, "settings": settings, "destination_limits": destination_limits}
+        return preview, updated
 
     def config_view(self):
         raw_bytes, raw, config = self._read_current_config()
@@ -454,7 +475,8 @@ class Dashboard:
         candidate = self._rollback_candidate(raw, config)
         if candidate is None:
             raise WebError("没有可恢复的上份设置", 404)
-        return {"version": _config_version(raw_bytes), **candidate}
+        preview, _ = candidate
+        return {"version": _config_version(raw_bytes), **preview}
 
     def deletion_policy_view(self, name):
         raw_bytes, _, config = self._read_current_config()
@@ -569,7 +591,8 @@ class Dashboard:
                         os.replace(previous, self.config_path)
                     except OSError as exc:
                         preserve_previous = True
-                        raise WebError("保存未完全完成，请在 NAS 核对配置。写入前的版本保留在 %s" % previous, 503) from exc
+                        raise WebError("保存未完全完成，请在 NAS 核对配置。写入前的版本保留在 %s" % previous,
+                                       503, "INCOMPLETE_PUBLISH") from exc
                     os.fsync(directory_fd)
                     raise
                 os.fsync(directory_fd)
@@ -603,7 +626,7 @@ class Dashboard:
                 try:
                     validate_config(updated, self.config_path)
                 except ConfigError as exc:
-                    raise WebError(str(exc))
+                    raise WebError(str(exc), field=exc.field) from exc
                 if updated != raw:
                     content = (json.dumps(updated, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
                     if len(content) > CONFIG_MAX_BYTES:
@@ -612,38 +635,38 @@ class Dashboard:
             finally:
                 if guard_fd is not None:
                     os.close(guard_fd)
-        self.stats_key = None
-        self.stats_checked = float("-inf")
+        if updated != raw:
+            self.stats_key = None
+            self.stats_checked = float("-inf")
         return self.config_view()
 
     def save_config(self, payload):
         self._require_writable()
         allowed = {"version", "settings", "destination_limits", "blacklist"}
-        if (not isinstance(payload, dict) or "version" not in payload or not payload.keys() <= allowed
-                or ("settings" not in payload and set(payload) != {"version", "blacklist"})):
+        if (not isinstance(payload, dict) or not isinstance(payload.get("version"), str)
+                or not payload.keys() <= allowed or len(payload) < 2):
             raise WebError("配置请求格式无效")
         settings = payload.get("settings", {})
-        if "settings" in payload:
-            if not isinstance(settings, dict) or set(settings) != set(EDITABLE):
-                raise WebError("只能修改页面列出的配置项")
-            for section, keys in EDITABLE.items():
-                required = set(keys) - {"contimeout"} if section == "general" else set(keys)
-                if not isinstance(settings[section], dict) or not required <= settings[section].keys() <= set(keys):
-                    raise WebError("%s 配置项不完整或包含不支持的字段" % section)
+        if not isinstance(settings, dict) or not settings.keys() <= EDITABLE.keys():
+            raise WebError("只能修改页面列出的配置项")
+        for section, values in settings.items():
+            if not isinstance(values, dict) or not values.keys() <= set(EDITABLE[section]):
+                raise WebError("%s 配置项包含不支持的字段" % section)
         destination_limits = payload.get("destination_limits", {})
         if not isinstance(destination_limits, dict):
             raise WebError("目的地限额格式无效")
         blacklist = payload.get("blacklist")
         if "blacklist" in payload:
             if not isinstance(blacklist, list) or any(not isinstance(path, str) for path in blacklist):
-                raise WebError("排除路径必须是精确的源相对路径数组")
+                raise WebError("排除路径必须是精确的源相对路径数组", field="general.blacklist")
             blacklist = list(dict.fromkeys(blacklist))
             if len(blacklist) > WEB_BLACKLIST_LIMIT:
-                raise WebError("为兼容 NAS 上的旧版 SQLite，页面最多保存 %d 条不同的排除路径" % WEB_BLACKLIST_LIMIT)
+                raise WebError("为兼容 NAS 上的旧版 SQLite，页面最多保存 %d 条不同的排除路径" % WEB_BLACKLIST_LIMIT,
+                               field="general.blacklist")
 
         def apply(raw, config):
-            updated = _apply_settings(raw, settings, destination_limits)
-            if blacklist is not None:
+            updated = _apply_settings(raw, config, settings, destination_limits)
+            if blacklist is not None and blacklist != config["general"]["blacklist"]:
                 updated["general"] = dict(updated.get("general", {}), blacklist=blacklist)
             return updated
 
@@ -659,7 +682,8 @@ class Dashboard:
             candidate = self._rollback_candidate(raw, config, payload["backup_version"])
             if candidate is None:
                 raise WebError("没有可恢复的上份设置", 404)
-            return _apply_settings(raw, candidate["settings"], candidate["destination_limits"])
+            _, updated = candidate
+            return updated
 
         return self._update_config(payload["version"], apply)
 
@@ -782,7 +806,8 @@ class Dashboard:
         # A crashed writer may commit only to WAL, leaving the database's
         # metadata unchanged. Invalidate cached counts without reading WAL;
         # the normal readonly guard will require recovery before recalculating.
-        key = (_config_version(raw_bytes), signature(database_path), signature(database_path + "-wal"),
+        version = _config_version(raw_bytes)
+        key = (version, signature(database_path), signature(database_path + "-wal"),
                signature(general["rclone_config"]))
         retry_due = self.stats and any(
             (d["retry_waiting"] or d["retry_destination"]["state"] == "waiting")
@@ -815,7 +840,7 @@ class Dashboard:
             except WebError:
                 pass  # Log retention can remove an old unfinished run.
         _, rotation = select_for_command(self.config, "status")
-        return {"now": time.time(), "busy": busy, "rotation": rotation,
+        return {"now": time.time(), "busy": busy, "config_version": version, "rotation": rotation,
                 "ledger": self.stats, "ledger_at": self.stats_at or None, "stale": stale,
                 "note": self.stats_note, "current": current, "history": history,
                 "destinations": self.config["destinations"], "sources": self.config["sources"],

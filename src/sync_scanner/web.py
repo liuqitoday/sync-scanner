@@ -243,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"error": str(exc)}
             if exc.code:
                 payload["code"] = exc.code
+            if exc.field:
+                payload["field"] = exc.field
             self.respond(exc.status, payload)
         except (TimeoutError, socket.timeout):
             self.close_connection = True

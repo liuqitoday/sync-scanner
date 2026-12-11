@@ -74,7 +74,9 @@
           <p id="page-subtitle" class="header-subtitle">查看备份进度、异常和今日目的地。</p>
         </div>
         <div class="refresh-controls">
-          <label class="switch"><input type="checkbox" id="auto-refresh" checked><span>自动刷新</span></label>
+          <label class="refresh-interval" for="auto-refresh">自动刷新
+            <select id="auto-refresh"><option value="default">15 秒</option><option value="30">30 秒</option><option value="60">60 秒</option><option value="off">关闭</option></select>
+          </label>
           <button id="refresh" class="refresh-button" type="button"><svg class="icon refresh-symbol" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 7v5h-5m4.8-.1A8 8 0 0 0 6 6.7M4 17v-5h5m-4.8.1A8 8 0 0 0 18 17.3"/></svg><span>刷新状态</span></button>
         </div>
       </header>
@@ -159,7 +161,7 @@
 
       <section id="settings-page" class="tab-panel" aria-labelledby="page-title" hidden>
         <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
-          <a href="#settings/general" data-settings-nav="general" aria-current="page">传输限制</a>
+          <a href="#settings/general" data-settings-nav="general" aria-current="page">常用与传输</a>
           <a href="#settings/rotation" data-settings-nav="rotation">轮换规则</a>
           <a href="#settings/protection" data-settings-nav="protection">重试与保护</a>
           <a href="#settings/rules" data-settings-nav="rules">文件规则</a>
@@ -214,6 +216,7 @@
   <dialog id="config-review" aria-labelledby="config-review-title" aria-describedby="config-review-note">
     <header class="dialog-header"><h2 id="config-review-title">确认配置变更</h2><p id="config-review-note" class="muted">保存后，下一次备份任务会读取新配置。</p></header>
     <div id="config-review-body" class="review-body"></div>
+    <p id="config-review-status" class="small muted" role="status"></p>
     <footer class="dialog-actions"><button type="button" id="cancel-config-review">取消</button><button type="button" class="primary" id="confirm-config-review">保存配置</button></footer>
   </dialog>
 

@@ -114,8 +114,9 @@ main { width: 100%; max-width: 1280px; min-width: 0; margin: 0 auto; padding: va
 .page-date:empty, .header-subtitle:empty { display: none }
 .header-subtitle { margin-top: var(--space-2); color: var(--muted); overflow-wrap: anywhere }
 .refresh-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); flex: none }
-.switch, .refresh-button { display: inline-flex; align-items: center; gap: var(--space-2) }
-.switch { min-height: 44px; color: var(--muted); cursor: pointer }
+.refresh-interval, .refresh-button { display: inline-flex; align-items: center; gap: var(--space-2) }
+.refresh-interval { color: var(--muted); white-space: nowrap }
+.refresh-interval select { width: auto }
 .refresh-button { white-space: nowrap }
 .refresh-button[aria-busy="true"] .refresh-symbol, .spinner { animation: spin .85s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
@@ -241,7 +242,7 @@ main { width: 100%; max-width: 1280px; min-width: 0; margin: 0 auto; padding: va
 .settings-nav a:is(.active, [aria-current="page"], [aria-current="true"]) { border-bottom-color: var(--accent) }
 .settings-note { margin-bottom: 15px }
 .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px }
-.settings-grid > :is([data-settings-panel="general"], [data-settings-panel="rotation"], [data-settings-panel="rules"]) { grid-column: 1 / -1 }
+.settings-grid > [data-settings-panel="rotation"] { grid-column: 1 / -1 }
 fieldset { min-width: 0; margin: 0; padding: 9px 16px 15px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface) }
 legend { padding: 0 6px; font-size: 16px; font-weight: 680 }
 .field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 4px 12px; max-width: 650px; margin: 9px 0 }

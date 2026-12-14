@@ -428,6 +428,20 @@ class Manifest:
     def last_run(self):
         return self.conn.execute("SELECT * FROM run ORDER BY id DESC LIMIT 1").fetchone()
 
+    def verification_summaries(self):
+        rows = self.conn.execute("""SELECT CASE WHEN length(CAST(summary AS BLOB)) <= 131072 THEN summary END
+                                  FROM run WHERE id > (SELECT max(id) FROM run) - 2000
+                                  AND command='verify' AND finished_at IS NOT NULL
+                                  ORDER BY id DESC LIMIT 50""")
+        for row in rows:
+            if row[0]:
+                try:
+                    summary = json.loads(row[0], parse_constant=lambda value: (_ for _ in ()).throw(ValueError()))
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(summary, dict):
+                    yield summary
+
     def running_batch_logs(self):
         return [row[0] for row in self.conn.execute("SELECT log_path FROM batch WHERE status='running'")]
 

@@ -10,9 +10,9 @@ Incremental NAS backups to WebDAV with rclone and a shared SQLite ledger that tr
 
 [快速开始](#快速开始) · [群晖部署](docs/DEPLOYMENT.md) · [控制台指南](docs/WEB.md) · [运行与恢复](docs/OPERATIONS.md)
 
-![备份总览示例，显示今天轮到的网盘、各目的地的待传数量和最近备份结果](docs/images/overview.png)
+![备份总览示例，顶部显示抽查异常和文件路径，下方逐个网盘列出账本状态、最近备份和最近抽查](docs/images/overview.png)
 
-*图中使用本地示例数据。总览里的数量来自最近一次扫描的账本。*
+*图中使用本地示例数据。115 的账本显示没有待传文件，随后抽查发现 1 项差异。点击「查看校验记录」可排查受影响的文件。*
 
 ## 快速开始
 
@@ -72,7 +72,7 @@ python3 -m sync_scanner verify --dest 115 --sample 100 --download 3
 <details>
 <summary>查看目的地列表示例</summary>
 
-每个网盘单独统计。图中 115 已备份完成，aliyun 还有 4 个文件待传。点网盘名称可查看路径映射、限额和运行记录。
+每个网盘单独统计。图中 115 最近一次备份已完成，随后抽查发现 1 项差异。aliyun 还有 4 个文件待传。点网盘名称可查看重试原因、路径映射、限额和恢复核对步骤。
 
 ![目的地列表，网盘名称下方显示已保存的删除策略，右侧列出已备份、待传和重试数量](docs/images/destinations.png)
 

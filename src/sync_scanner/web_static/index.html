@@ -82,65 +82,35 @@
       <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
 
       <section id="overview-page" class="tab-panel" aria-labelledby="page-title">
-        <div class="overview-hero">
-          <section id="activity" class="activity" aria-labelledby="activity-title">
-            <h2 id="activity-title" class="panel-label">任务状态</h2>
-            <div id="activity-content">
-              <h3 id="activity-status" class="hero-value" aria-live="polite">正在读取任务状态…</h3>
-              <div id="activity-body"></div>
-            </div>
+        <div id="health-alerts" aria-live="polite"></div>
+        <div class="overview-strip">
+          <section id="activity" class="activity" aria-label="任务状态">
+            <h2 id="activity-status" aria-live="polite">正在读取任务状态…</h2>
+            <div id="activity-body"></div>
           </section>
-          <section class="metrics-grid" aria-label="备份统计">
-            <article class="metric-card">
-              <h2 class="metric-label">备份目的地</h2>
-              <strong id="metric-destinations" class="metric-value">—</strong>
-              <p id="metric-destinations-note" class="metric-note">等待读取统计</p>
-            </article>
-            <article class="metric-card">
-              <h2 class="metric-label">待传文件</h2>
-              <strong id="metric-pending" class="metric-value">—</strong>
-              <p id="metric-pending-note" class="metric-note">包含等待重试的文件</p>
-            </article>
-            <article class="metric-card">
-              <h2 class="metric-label">需要重试</h2>
-              <strong id="metric-retry" class="metric-value">—</strong>
-              <p id="metric-retry-note" class="metric-note">等待或停止重试</p>
-            </article>
-            <article class="metric-card">
-              <h2 class="metric-label">最近一次备份</h2>
-              <strong id="metric-last-run" class="metric-value metric-value-text">—</strong>
-              <p id="metric-last-run-note" class="metric-note">还没有备份摘要</p>
-            </article>
-          </section>
-
           <section class="today-panel" aria-labelledby="rotation-title">
-            <div class="today-heading">
-              <h2 id="rotation-title" class="panel-label">今日目的地</h2>
-              <span id="rotation-note" class="muted small"></span>
-            </div>
-            <p id="today-destination" class="hero-value">正在读取…</p>
-            <p id="today-note" class="muted"></p>
+            <h2 id="rotation-title">今日轮换</h2>
+            <p id="today-destination">正在读取…</p>
             <ol id="rotation" class="rotation" role="list" aria-label="后续轮换顺序"></ol>
+            <span id="rotation-note" class="muted small"></span>
+            <p id="today-note" class="muted"></p>
           </section>
         </div>
-
-        <div class="overview-lists">
-          <section class="section" aria-labelledby="destinations-title">
+        <section class="section overview-status" aria-labelledby="destinations-title">
             <div class="section-title"><h2 id="destinations-title">目的地状态</h2><span id="ledger-time" class="muted small"></span></div>
+            <div id="ledger-summary" class="ledger-summary"></div>
             <div class="table-wrap">
               <table class="destination-table" role="table" aria-labelledby="destinations-title">
-                <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">目的地</th><th scope="col" role="columnheader">状态</th><th scope="col" role="columnheader">待传</th><th scope="col" role="columnheader">停止重试</th></tr></thead>
+                <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">目的地</th><th scope="col" role="columnheader">账本状态</th><th scope="col" role="columnheader">最近备份</th><th scope="col" role="columnheader">最近抽查</th><th scope="col" role="columnheader">待传副本</th><th scope="col" role="columnheader">停止重试</th></tr></thead>
                 <tbody id="destination-rows" role="rowgroup"></tbody>
               </table>
             </div>
-            <p class="small muted table-note">待传数包含等待重试和已停止重试的文件</p>
-          </section>
-
-          <section class="section" aria-labelledby="recent-runs-title">
-            <div class="section-title"><h2 id="recent-runs-title">最近备份</h2><a class="text-button" id="show-history" href="#history">查看全部记录</a></div>
-            <div id="recent-runs" class="run-list"></div>
-          </section>
-        </div>
+            <p class="small muted table-note">副本按目的地计数，待传包含重试项。统计来自最近扫描的账本，抽查不代表全量校验。</p>
+        </section>
+        <section class="section" aria-labelledby="recent-runs-title">
+          <div class="section-title"><h2 id="recent-runs-title">最近运行</h2><a class="text-button" id="show-history" href="#history">查看全部记录</a></div>
+          <div id="recent-runs" class="run-list"></div>
+        </section>
       </section>
 
       <section id="destination-page" class="tab-panel" aria-labelledby="page-title" hidden>
@@ -155,6 +125,7 @@
           <a id="clear-filters" class="text-button" href="#history" hidden>清除筛选</a>
         </div>
         <p id="history-count" class="list-caption" role="status"></p>
+        <div id="history-trend" class="history-trend"></div>
         <div id="all-runs" class="run-list"></div>
       </section>
 
@@ -177,23 +148,26 @@
         <section class="section" data-settings-panel="deletion" aria-labelledby="policy-list-title" hidden>
           <h2 id="policy-list-title">各目的地的删除策略</h2>
           <p class="muted section-note">本地文件缺失时，各网盘按自己的策略保留远端副本，或删除符合条件的副本。</p>
+          <p id="policy-draft" class="notice" hidden>还有未保存的设置。请先检查或放弃草稿，再修改删除策略。</p>
           <ul id="policy-list" class="policy-list" role="list"></ul>
         </section>
         <form id="settings-form" hidden>
           <div id="settings-fields" class="settings-grid"></div>
+          <section id="rotation-preview" class="section" data-settings-panel="rotation" aria-label="轮换预览" hidden></section>
           <section id="destination-limits" class="section destination-limits" data-settings-panel="general" aria-label="目的地传输覆盖"></section>
           <section id="blacklist-section" class="section filter-section" data-settings-panel="rules" aria-labelledby="blacklist-title" hidden>
             <div class="section-title"><h2 id="blacklist-title">上传排除路径</h2><span id="blacklist-count" class="tag" role="status">0 条</span></div>
             <p class="muted section-note">按相对于各源目录的文件路径逐字匹配。排除项不进入自动上传或镜像删除队列，不支持通配符或递归排除目录。</p>
             <fieldset class="blacklist-editor" aria-labelledby="blacklist-title">
-              <label for="blacklist-input">源目录内的相对文件路径</label>
+              <label for="blacklist-input">相对文件路径，每行一条</label>
               <div class="blacklist-entry">
-                <input id="blacklist-input" type="text" placeholder="相册/2026/照片.jpg" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="blacklist-error">
+                <textarea id="blacklist-input" rows="3" placeholder="相册/2026/照片.jpg" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="blacklist-error"></textarea>
                 <button id="blacklist-add" type="button">添加到草稿</button>
               </div>
               <p id="blacklist-error" class="error small" role="status" hidden></p>
-              <ul id="blacklist" class="blacklist-list"></ul>
             </fieldset>
+            <label for="blacklist-search" class="blacklist-search">筛选排除路径<input type="search" id="blacklist-search" autocomplete="off" placeholder="文件名或路径"></label>
+            <ul id="blacklist" class="blacklist-list"></ul>
           </section>
           <div id="save-bar" class="save-bar">
             <p id="settings-state" class="muted small" role="status"></p>
@@ -202,11 +176,6 @@
             <button type="submit" class="primary" id="save-config">检查变更</button>
           </div>
         </form>
-        <section id="effective-config-section" class="section effective-section" data-settings-panel="general" hidden>
-          <div class="section-title"><h2>已保存的传输限制</h2></div>
-          <p class="muted section-note">未设置目的地专属值时，使用全局默认值；此处不含单次命令行的临时参数。</p>
-          <div id="effective-config"></div>
-        </section>
         <section id="source-filter-section" class="section filter-section" data-settings-panel="rules" hidden>
           <div class="section-title"><h2>源目录筛选</h2><span class="tag">只读</span></div>
           <p class="muted section-note">这里显示每个源目录实际生效的包含和排除规则。要调整源筛选，请在 NAS 上修改配置并重新核对接管。</p>
@@ -241,7 +210,7 @@
       <section id="policy-preview" class="policy-preview" aria-labelledby="policy-preview-title" hidden>
         <h3 id="policy-preview-title">删除候选预览</h3>
         <p id="policy-preview-summary"></p>
-        <p class="small muted">仅根据最近一次扫描的账本，不访问网盘。下次运行会重新核对，实际候选可能变化。</p>
+        <p class="small muted">候选可能包含启用前就已缺失的文件。仅按最近扫描的账本预览，最多显示 10 条，2 分钟内有效。下次运行会重新核对。</p>
         <ul id="policy-preview-examples" class="policy-preview-examples" aria-label="文件路径样本"></ul>
       </section>
       <div id="policy-confirm-field" class="policy-confirm-field" hidden>

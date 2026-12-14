@@ -221,7 +221,9 @@ def compact_summary(value):
         result["destinations"][name] = {key: data[key] for key in (
             "planned", "uploaded", "bytes", "failed", "remaining", "pending", "deleted",
             "deletable", "delete_failed", "delete_deferred", "delete_skipped", "retry_waiting", "retry_stopped",
-            "next_retry_at", "retry_destination", "blocked", "paused") if key in data}
+            "next_retry_at", "retry_destination", "blocked", "paused", "budget_exhausted", "checked", "passed", "downloaded") if key in data}
+        if result.get("command") == "verify":
+            result["destinations"][name]["errors"] = _text_list(data.get("errors"), limit=1)
     guard = value.get("change_guard", {})
     guard = guard if isinstance(guard, dict) else {}
     result["change_guard"] = {key: guard[key] for key in ("latched", "blocked", "reasons") if key in guard}
@@ -231,6 +233,10 @@ def compact_summary(value):
     result["warnings"] = [w[:2000] for w in warnings[:20] if isinstance(w, str)] if isinstance(warnings, list) else []
     if isinstance(value.get("error"), str):
         result["error"] = value["error"][:2000]
+    rotation = value.get("rotation")
+    selected = rotation.get("selected_destinations") if isinstance(rotation, dict) else None
+    if not result["destinations"] and isinstance(selected, list):
+        result["selected_destinations"] = [name for name in selected if isinstance(name, str)]
     return result
 
 
@@ -238,6 +244,52 @@ def _text_list(value, limit=20):
     if not isinstance(value, list):
         return []
     return [item[:2000] for item in value[:limit] if isinstance(item, str)]
+
+
+def destination_history(destinations, history, archived_checks, running_id=None):
+    result = {dest["name"]: {} for dest in destinations}
+    for run in [*history, *archived_checks]:
+        command = run.get("command")
+        if command not in ("run", "verify") or (running_id and run.get("id") == running_id):
+            continue
+        if not run.get("complete", True):
+            run = dict(run, status="interrupted", outcome="failed", severity="error",
+                       error="缺少结束摘要，请在 NAS 核对本次任务日志。")
+        stamp = run.get("finished_at") or run.get("started_at")
+        if type(stamp) not in (float, int) or not 0 <= stamp <= 8640000000000:
+            continue
+        reports = run["destinations"]
+        selected = run.get("selected_destinations") or run.get("activity", {}).get("destinations")
+        fallback = selected if not reports and isinstance(selected, list) else []
+        for name in reports or fallback:
+            if not isinstance(name, str) or name not in result:
+                continue
+            report = reports.get(name, {})
+            entry = {"id": run.get("id"), "time": stamp}
+            if command == "verify":
+                for key in ("checked", "passed", "failed", "downloaded"):
+                    if type(report.get(key)) is int:
+                        entry[key] = report[key]
+                errors = report.get("errors") or []
+                if errors or run.get("error"):
+                    entry["error"] = errors[0] if errors else run["error"]
+                passed = entry.get("checked", 0) > 0 and entry.get("passed") == entry["checked"]
+                failed = bool(entry.get("failed") or entry.get("error") or (not report and run.get("severity") == "error"))
+                entry["result"] = "failed" if failed else "passed" if passed else "unknown"
+                fields = ["verification", "verification_issue"] if failed else ["verification"]
+            else:
+                outcome, status = run.get("outcome"), run.get("status")
+                if len(reports) > 1 and not run.get("error") and status not in ("paused", "interrupted"):
+                    exhausted = report.get("budget_exhausted") is True
+                    local = {"command": "run", "exit_code": 8 if exhausted else 0, "destinations": {name: report}}
+                    outcome = result_outcome(local)["outcome"]
+                    status = "budget_exhausted" if exhausted else "failed" if outcome in ("failed", "partial") else "ok"
+                entry.update(outcome=outcome, status=status)
+                fields = ["backup", "success"] if outcome in ("success", "skipped") else ["backup"]
+            for field in fields:
+                if field not in result[name] or stamp > result[name][field]["time"]:
+                    result[name][field] = entry
+    return result
 
 
 def _scalar_dict(value, skip=()):
@@ -294,7 +346,7 @@ def _retry_rows(value, limit=20):
 
 
 def detail_summary(value):
-    """Return the complete, bounded run summary used by the detail dialog.
+    """Return the complete, bounded run summary used by the detail page.
 
     The history list still uses compact_summary; this projection keeps per
     destination counters, per-source breakdowns, retry rows and guard context.
@@ -313,6 +365,8 @@ def detail_summary(value):
         item = _scalar_dict(data, ("files", "errors", "retry_files", "sources"))
         item["errors"] = _text_list(data.get("errors"))
         item["retry_files"] = _retry_rows(data.get("retry_files"))
+        if isinstance(data.get("retry_destination"), dict):
+            item["retry_destination"] = _scalar_dict(data["retry_destination"])
         item["sources"] = _source_stats(data.get("sources"))
         result["destinations"][name] = item
     result["sources"] = _source_stats(value.get("sources", {}))
@@ -383,7 +437,7 @@ def _parse_event_log(content):
                            "message": "文件传输成功", "kind": "ok"})
         elif record.get("msg") == "Deleted":
             events.append({"time": record.get("time"), "path": str(record.get("object", ""))[:512],
-                           "message": "已删除远端副本", "kind": "ok"})
+                           "message": "已删除远端副本", "kind": "deleted"})
     return events, latest_stats
 
 
@@ -396,6 +450,7 @@ class Dashboard:
         self.stats = None
         self.stats_key = None
         self.stats_at = 0
+        self.archived_checks = []
         self.stats_checked = float("-inf")
         self.stats_note = ""
         self.history_at = float("-inf")
@@ -773,11 +828,19 @@ class Dashboard:
             self.event_cache.pop(next(iter(self.event_cache)))
         return value
 
-    def run_detail(self, name, event_page=1):
+    def run_detail(self, name, event_page=1, event_kind="all", event_path=""):
+        if event_kind not in ("all", "error", "ok", "deleted") or len(event_path) > 512:
+            raise WebError("请选择有效的事件类型，路径最多 512 个字符")
         path = self.run_directory(name)
         summary = detail_summary(read_json(path / "summary.json"))
         activity = read_json(path / "activity.json")
         events, latest_stats, log_count, truncated = self._event_index(path)
+        available = len(events)
+        if event_kind != "all":
+            events = [event for event in events if event["kind"] == event_kind]
+        if event_path:
+            needle = event_path.casefold()
+            events = [event for event in events if needle in event["path"].casefold()]
         try:
             page = int(event_page)
         except (TypeError, ValueError):
@@ -790,7 +853,7 @@ class Dashboard:
         start = max(0, end - EVENT_PAGE_SIZE)
         page_events = events[start:end] if total else []
         return {"id": name, "summary": summary, "activity": activity, "stats": latest_stats,
-                "events": page_events, "event_total": total, "event_page": page,
+                "events": page_events, "event_total": total, "event_available": available, "event_page": page,
                 "event_pages": pages, "event_page_size": EVENT_PAGE_SIZE,
                 "event_has_newer": page > 1, "event_has_older": page < pages,
                 "event_truncated": truncated, "log_files": log_count,
@@ -822,8 +885,10 @@ class Dashboard:
                 try:
                     deadline = time.monotonic() + 5
                     db.conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
-                    self.stats = read_status(self.config, db, self.config["destinations"])
-                    self.stats.pop("last_run", None)
+                    stats = read_status(self.config, db, self.config["destinations"])
+                    stats.pop("last_run", None)
+                    self.archived_checks = [compact_summary(item) for item in db.verification_summaries()]
+                    self.stats = stats
                 finally:
                     db.close()
                 self.stats_key, self.stats_at = key, time.time()
@@ -836,11 +901,20 @@ class Dashboard:
         if history and not history[0]["complete"]:
             try:
                 current = self.run_detail(history[0]["id"])
-                current["running"] = busy
+                activity = current["activity"]
+                running = busy and activity.get("phase") != "finished" and not current["summary"].get("outcome")
+                if running and lock_busy(general["lock"]):
+                    owner = read_json(general["lock"])
+                    started, acquired = activity.get("started_at"), owner.get("started_at")
+                    running = (owner.get("pid") == activity.get("pid") and isinstance(started, (int, float))
+                               and isinstance(acquired, (int, float)) and started >= acquired)
+                current["running"] = running
             except WebError:
                 pass  # Log retention can remove an old unfinished run.
         _, rotation = select_for_command(self.config, "status")
         return {"now": time.time(), "busy": busy, "config_version": version, "rotation": rotation,
+                "destination_history": destination_history(config["destinations"], history, self.archived_checks,
+                                                           current["id"] if current and current["running"] else None),
                 "ledger": self.stats, "ledger_at": self.stats_at or None, "stale": stale,
                 "note": self.stats_note, "current": current, "history": history,
                 "destinations": self.config["destinations"], "sources": self.config["sources"],

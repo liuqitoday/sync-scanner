@@ -236,7 +236,8 @@ class Handler(BaseHTTPRequestHandler):
                 if event_page < 1:
                     raise WebError("事件页码必须是正整数")
                 self.respond(200, self.server.dashboard.run_detail(
-                    path[len("/api/runs/"):], event_page=event_page))
+                    path[len("/api/runs/"):], event_page=event_page,
+                    event_kind=query.get("event_kind", ["all"])[0], event_path=query.get("event_path", [""])[0]))
             else:
                 raise WebError("页面或接口不存在", 404)
         except WebError as exc:

@@ -79,6 +79,60 @@ class WebFixture:
 
 
 class DashboardTests(WebFixture, unittest.TestCase):
+    def test_only_destination_that_exhausted_budget_is_marked_partial(self):
+        self.artifact().write_summary({"command": "run", "status": "budget_exhausted", "exit_code": 8,
+            "finished_at": 20, "destinations": {
+                "A": {"planned": 1, "uploaded": 1, "remaining": 0, "budget_exhausted": False},
+                "B": {"planned": 1, "uploaded": 0, "remaining": 1, "budget_exhausted": True}}})
+        data = self.dashboard.snapshot()["destination_history"]
+        self.assertEqual(data["A"]["backup"]["status"], "ok")
+        self.assertEqual(data["A"]["success"]["outcome"], "success")
+        self.assertEqual(data["B"]["backup"]["status"], "budget_exhausted")
+        self.assertEqual(data["B"]["backup"]["outcome"], "partial")
+        self.assertNotIn("success", data["B"])
+
+    def test_verification_aborted_before_counts_uses_selected_destinations(self):
+        self.artifact().write_summary({"command": "verify", "status": "failed", "exit_code": 4,
+            "finished_at": 21, "error": "校验未完成", "rotation": {"selected_destinations": ["C"]}})
+        data = self.dashboard.snapshot()["destination_history"]
+        self.assertEqual(data["C"]["verification"]["result"], "failed")
+        self.assertEqual(data["C"]["verification"]["error"], "校验未完成")
+        self.assertNotIn("checked", data["C"]["verification"])
+
+    def test_backup_and_verification_are_independent_per_destination(self):
+        self.artifact().write_summary({"command": "verify", "status": "failed", "exit_code": 1, "finished_at": 20,
+            "destinations": {"A": {"checked": 2, "passed": 1, "downloaded": 1, "failed": 1,
+                                    "errors": ["photo.jpg: 远端不存在或 size 不符"]},
+                             "B": {"checked": 1, "passed": 1, "downloaded": 0, "failed": 0}}})
+        self.artifact("ok")
+        data = self.dashboard.snapshot()["destination_history"]
+        self.assertEqual(data["A"]["backup"]["outcome"], "success")
+        self.assertEqual(data["A"]["verification"]["result"], "failed")
+        self.assertEqual(data["A"]["verification"]["downloaded"], 1)
+        self.assertIn("photo.jpg", data["A"]["verification_issue"]["error"])
+        self.assertEqual(data["B"]["verification"]["result"], "passed")
+        self.assertNotIn("verification_issue", data["B"])
+        self.assertEqual(data["C"], {})
+
+    def test_old_verification_issue_survives_log_cleanup_and_later_sample(self):
+        database = Manifest(self.base / "state.db")
+        try:
+            for stamp, failed in ((10, 1), (20, 0)):
+                database.finish_run(database.start_run("verify"), {
+                    "command": "verify", "status": "failed" if failed else "ok", "exit_code": failed,
+                    "finished_at": stamp, "destinations": {"A": {"failed": failed, "checked": 1,
+                    "passed": 1 - failed, "downloaded": 0, "errors": ["photo.jpg: size 不符"] if failed else []}}})
+        finally:
+            database.close()
+        before = self.files()
+        snapshot = self.dashboard.snapshot()
+        self.assertEqual(before, self.files())
+        self.assertEqual(snapshot["history"], [])
+        evidence = snapshot["destination_history"]["A"]
+        self.assertIsNone(evidence["verification"]["id"])
+        self.assertEqual(evidence["verification"]["result"], "passed")
+        self.assertEqual(evidence["verification_issue"]["time"], 10)
+
     def test_snapshot_is_readonly_cached_and_keeps_destinations_independent(self):
         before = self.files()
         with mock.patch.object(Manifest, "observe", side_effect=AssertionError("source scan")), \
@@ -289,6 +343,21 @@ os._exit(0)
         self.assertTrue(second["event_has_older"])
         self.assertFalse(third["event_has_older"])
         self.assertEqual(self.dashboard.run_detail(artifact.run_dir.name, event_page=99)["event_page"], 3)
+
+    def test_event_filter_searches_the_bounded_index_before_paging(self):
+        artifact = self.artifact("ok")
+        records = [{"level": "error", "object": "照片/ONE.jpg", "msg": "HTTP 413"},
+                   {"msg": "Deleted", "object": "照片/one.jpg"}] + [{"msg": "Copied", "object": "two.jpg"}] * 56
+        Path(artifact.path("000001.rclone.jsonl")).write_text("\n".join(map(json.dumps, records)))
+        name = artifact.run_dir.name
+        result = self.dashboard.run_detail(name, event_page=2, event_kind="error", event_path="照片/one")
+        self.assertEqual((result["event_available"], result["event_total"], result["event_page"]), (58, 1, 1))
+        self.assertEqual(result["events"][0]["message"], "HTTP 413")
+        self.assertEqual(self.dashboard.run_detail(name, event_kind="deleted")["event_total"], 1)
+        self.assertEqual(self.dashboard.run_detail(name, event_kind="ok")["event_total"], 56)
+        self.assertEqual(self.dashboard.run_detail(name)["event_total"], 58)
+        with self.assertRaises(WebError):
+            self.dashboard.run_detail(name, event_kind="unknown")
 
     def test_history_is_limited_and_corrupt_summaries_do_not_break_page(self):
         for _ in range(52):
@@ -618,10 +687,26 @@ os._exit(0)
         current = self.dashboard.snapshot()["current"]
         self.assertEqual(current["activity"]["next_retry_at"], 1234)
         self.assertFalse(current["running"])
+        self.assertEqual(self.dashboard.snapshot()["destination_history"]["A"]["backup"]["status"], "interrupted")
         artifact.write_summary({"command": "run", "status": "ok", "exit_code": 0})
         self.dashboard.history_at -= 6
         self.assertIsNone(self.dashboard.snapshot()["current"])
         self.assertEqual(json.loads(Path(artifact.path("activity.json")).read_text())["phase"], "finished")
+
+    def test_new_lock_does_not_resume_old_unfinished_activity(self):
+        old = self.artifact()
+        old.progress("uploading", started_at=time.time() - 3600)
+        with RunLock(self.config["general"]["lock"], 3600):
+            snapshot = self.dashboard.snapshot()
+            self.assertTrue(snapshot["busy"])
+            self.assertFalse(snapshot["current"]["running"])
+            self.assertEqual(snapshot["destination_history"]["A"]["backup"]["id"], old.run_dir.name)
+            fresh = self.artifact()
+            self.dashboard.history_at -= 6
+            snapshot = self.dashboard.snapshot()
+            self.assertTrue(snapshot["current"]["running"])
+            self.assertEqual(snapshot["current"]["id"], fresh.run_dir.name)
+            self.assertEqual(snapshot["destination_history"]["A"]["backup"]["id"], old.run_dir.name)
 
 
 class HTTPTests(WebFixture, unittest.TestCase):
@@ -723,6 +808,11 @@ class HTTPTests(WebFixture, unittest.TestCase):
         status, _, body = self.request("/api/runs/%s?event_page=1" % artifact.run_dir.name)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["event_page"], 1)
+        status, _, body = self.request("/api/runs/%s?event_kind=error&event_path=A" % artifact.run_dir.name)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["event_total"], 0)
+        self.assertEqual(json.loads(body)["event_available"], 1)
+        self.assertEqual(self.request("/api/runs/%s?event_kind=unknown" % artifact.run_dir.name)[0], 400)
         self.assertEqual(self.request("/api/runs/%s?event_page=0" % artifact.run_dir.name)[0], 400)
         self.assertEqual(self.request("/api/logout", {})[0], 200)
         self.assertEqual(self.request("/api/status")[0], 401)
